@@ -753,6 +753,99 @@ button.ghost.active {
   margin: 0.9em 0;
 }
 
+.translate-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.translate-langbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 6px;
+}
+
+.translate-select {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px;
+}
+
+.swap-btn {
+  font: inherit;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  cursor: pointer;
+}
+
+.translate-detected {
+  color: var(--muted);
+  font-size: 0.85rem;
+  margin: 0 0 8px;
+}
+
+/* DeepL 式の2ペイン: 広い画面は左右、狭い画面 (既存の境界
+   720px) は上下に積む。 */
+.translate-panes {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+@media (max-width: 720px) {
+  .translate-panes {
+    grid-template-columns: 1fr;
+  }
+}
+
+.translate-input {
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 12px;
+  resize: vertical;
+  min-height: 160px;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+.translate-output {
+  color: var(--text);
+  background: var(--surface-elevated);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 12px;
+  min-height: 160px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  box-sizing: border-box;
+}
+
+.translate-output .meta,
+.translate-output .error {
+  margin: 0;
+}
+
+.translate-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
 .composer {
   display: flex;
   gap: 8px;

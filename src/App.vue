@@ -8,6 +8,10 @@ import { loadEnginePref, saveEnginePref } from './lib/engine.js';
 import { threadIdFromPath, threadPath, listPath } from './lib/route.js';
 import { loadSeen, saveSeen, seedSeen, markSeen, pruneSeen, unreadIds } from './lib/seen.js';
 import { renderMarkdown } from './lib/markdown.js';
+import {
+  TRANSLATE_LANGS, TRANSLATE_SOURCE_AUTO, detectLang, translateLangLabel,
+  buildTranslateRequest, extractOriginalText,
+} from './lib/translate.js';
 
 // スレッド毎URLの土台。本番は "/muse/"、ステージングは
 // "/muse/staging/" (Vite の BASE_URL)。深リンクの復元は
@@ -21,7 +25,7 @@ const googleScriptError = ref(false);
 const bootError = ref('');
 const signinEl = ref(null);
 
-const view = ref('list'); // 'list' | 'thread'
+const view = ref('list'); // 'list' | 'thread' | 'translate'
 const requests = ref([]);
 const listLoading = ref(false);
 const listRefreshing = ref(false);
@@ -38,6 +42,28 @@ try { newEngine.value = loadEnginePref(); } catch { /* 既定の Muse */ }
 const effectiveEngine = computed(() => (currentId.value ? currentEngine.value : newEngine.value));
 const composerPlaceholder = computed(() =>
   effectiveEngine.value === 'groq' ? 'Groqへの質問を書く（即時応答）' : 'Claudeへの依頼を書く');
+// 翻訳パネル (DeepL 式の専用画面)。原文・訳先・訳文と実行状態を
+// ここに持ち、実行は通常の ask + result ポーリングで裏の会話に
+// 流す (会話履歴には通常会話として残る)。エンジンはチャット側の
+// 既定 (Muse) とは独立に、翻訳では Groq を既定にする (即時応答
+// が向くため)。切り替えはパネル内のエンジン切替で行う。
+const translateEngine = ref('groq');
+const translateSource = ref(TRANSLATE_SOURCE_AUTO);
+const translateTarget = ref('en');
+const translateInput = ref('');
+const translateOutput = ref('');
+const translateStatus = ref(''); // '' | 'pending' | 'replied' | 'timeout' | 'error'
+let translateId = null;
+let translateTimer = null;
+// 入れ替え用: 自動判定で最後に検出できた原文言語。検出できない
+// 間はこの前回値で補い、それも無ければ日本語に倒す。
+const lastTranslateSource = ref('ja');
+const detectedLang = computed(() => detectLang(translateInput.value));
+watch(detectedLang, (lang) => { if (lang) lastTranslateSource.value = lang; });
+const effectiveTranslateSource = computed(() =>
+  translateSource.value !== TRANSLATE_SOURCE_AUTO
+    ? translateSource.value
+    : (detectedLang.value || lastTranslateSource.value));
 const messages = ref([]);
 const draft = ref('');
 const sending = ref(false);
@@ -99,14 +125,19 @@ const currentRequest = computed(() => requests.value.find((r) => r.id === curren
 const title = computed(() => {
   const custom = (currentTitle.value || '').trim();
   if (custom) return custom;
-  return threadTitle(messages.value, currentRequest.value?.created_at);
+  // 翻訳依頼で始めた会話のタイトルは、指示文ではなく原文から取る。
+  const forTitle = messages.value.map((m) =>
+    m.direction === 'out' ? { ...m, text: extractOriginalText(m.text) } : m);
+  return threadTitle(forTitle, currentRequest.value?.created_at);
 });
 const isPending = computed(() => shouldPoll(currentStatus.value));
 // 返信 (受信側) だけ Markdown として描くための HTML を用意する。
-// 送信文は従来どおりプレーンテキストのまま (html は null)。
+// 送信文は従来どおりプレーンテキストのまま (html は null) で、
+// 翻訳依頼の送信文は指示を取り除いて原文だけを表示する。
 const displayMessages = computed(() =>
   messages.value.map((m) => ({
     ...m,
+    text: m.direction === 'out' ? extractOriginalText(m.text) : m.text,
     html: m.direction === 'in' ? renderMarkdown(m.text) : null,
   })),
 );
@@ -182,6 +213,7 @@ function signOut() {
   messages.value = [];
   pendingThreadId = null;
   stopPolling();
+  stopTranslatePolling();
   replaceListUrl();
   if (window.google) window.google.accounts.id.disableAutoSelect();
   nextTick(renderSigninButton);
@@ -436,6 +468,92 @@ function stopPolling() {
   }
 }
 
+// ---- 翻訳パネル ----
+
+function openTranslate() {
+  stopPolling();
+  view.value = 'translate';
+}
+
+function closeTranslate() {
+  stopTranslatePolling();
+  backToList();
+}
+
+// 原文⇄訳先の入れ替え。原文側が自動判定のときは、検出できた言語
+// (無ければ前回値) を原文言語として固定してから入れ替える。
+// 訳文があればそれを新しい原文にし、出力は空に戻す。
+function swapTranslateLangs() {
+  const from = effectiveTranslateSource.value;
+  const to = translateTarget.value;
+  translateSource.value = to;
+  translateTarget.value = from;
+  lastTranslateSource.value = from;
+  if (translateOutput.value) {
+    translateInput.value = translateOutput.value;
+    translateOutput.value = '';
+    translateStatus.value = '';
+    translateId = null;
+    stopTranslatePolling();
+  }
+}
+
+function stopTranslatePolling() {
+  if (translateTimer) {
+    clearInterval(translateTimer);
+    translateTimer = null;
+  }
+}
+
+// 翻訳の裏会話を1回取りに行き、決着していたら訳文を出す。
+// 戻り値は「まだ待つかどうか」。
+async function fetchTranslateOnce() {
+  if (!session.value || !translateId) return false;
+  try {
+    const data = await result(session.value.token, translateId);
+    if (data.status === 'replied') {
+      const replies = (data.messages || []).filter((m) => m.direction === 'in');
+      translateOutput.value = replies.length ? replies[replies.length - 1].text : '';
+      translateStatus.value = 'replied';
+      return false;
+    }
+    if (data.status === 'timeout') {
+      translateStatus.value = 'timeout';
+      return false;
+    }
+    return true;
+  } catch (e) {
+    if (handleAuthFailure(e)) return false;
+    translateStatus.value = 'error';
+    return false;
+  }
+}
+
+async function runTranslate() {
+  const text = translateInput.value.trim();
+  if (!text || translateStatus.value === 'pending' || !session.value) return;
+  stopTranslatePolling();
+  translateOutput.value = '';
+  translateStatus.value = 'pending';
+  try {
+    const prompt = buildTranslateRequest(text, {
+      source: translateSource.value,
+      target: translateTarget.value,
+    });
+    const data = await ask(session.value.token, prompt, translateEngine.value);
+    translateId = data.id;
+  } catch (e) {
+    if (!handleAuthFailure(e)) translateStatus.value = 'error';
+    return;
+  }
+  // Groq は即時に返ることもあるので、まず1回取りに行く。
+  if (await fetchTranslateOnce()) {
+    translateTimer = setInterval(async () => {
+      if (!await fetchTranslateOnce()) stopTranslatePolling();
+    }, 5000);
+  }
+}
+
 async function send() {
   const text = draft.value.trim();
   if (!text || sending.value || !session.value) return;
@@ -584,6 +702,7 @@ onBeforeUnmount(() => {
   document.removeEventListener('visibilitychange', onVisibilityChange);
   stopPolling();
   stopListPolling();
+  stopTranslatePolling();
 });
 </script>
 
@@ -600,7 +719,7 @@ onBeforeUnmount(() => {
     <span v-if="session" class="session-note">
       <span v-if="view === 'list' && unreadCount > 0" class="unread-pill">未読 {{ unreadCount }}</span>
       <button
-        v-if="view === 'list' || currentId"
+        v-if="view === 'list' || (view === 'thread' && currentId)"
         class="ghost nav-refresh"
         type="button"
         :disabled="refreshing"
@@ -625,6 +744,7 @@ onBeforeUnmount(() => {
     <template v-else-if="view === 'list'">
       <div class="chat-actions">
         <button class="primary-btn" type="button" @click="openNew">新しい会話</button>
+        <button class="ghost-btn" type="button" @click="openTranslate">翻訳</button>
       </div>
       <p v-if="listError" class="error">{{ listError }}</p>
       <p v-if="listLoading" class="meta"><span class="spinner"></span>読み込んでいます…</p>
@@ -655,6 +775,63 @@ onBeforeUnmount(() => {
           </template>
         </li>
       </ul>
+    </template>
+
+    <template v-else-if="view === 'translate'">
+      <div class="translate-head">
+        <button class="ghost-btn" type="button" @click="closeTranslate">← 一覧に戻る</button>
+        <span class="thread-title">翻訳</span>
+      </div>
+      <div class="engine-toggle" role="group" aria-label="相手のAIを選ぶ">
+        <button
+          type="button"
+          class="engine-option"
+          :class="{ active: translateEngine === 'Muse' }"
+          :aria-pressed="translateEngine === 'Muse'"
+          @click="translateEngine = 'Muse'"
+        >Muse<span class="engine-note">じっくり・メール経由</span></button>
+        <button
+          type="button"
+          class="engine-option"
+          :class="{ active: translateEngine === 'groq' }"
+          :aria-pressed="translateEngine === 'groq'"
+          @click="translateEngine = 'groq'"
+        >Groq<span class="engine-note">即時応答</span></button>
+      </div>
+      <div class="translate-langbar">
+        <select v-model="translateSource" class="translate-select translate-source-select" aria-label="原文の言語">
+          <option :value="TRANSLATE_SOURCE_AUTO">言語を検出する</option>
+          <option v-for="l in TRANSLATE_LANGS" :key="l.value" :value="l.value">{{ l.label }}</option>
+        </select>
+        <button type="button" class="swap-btn" aria-label="原文と訳先の言語を入れ替える" @click="swapTranslateLangs">⇄</button>
+        <select v-model="translateTarget" class="translate-select translate-target-select" aria-label="訳先の言語">
+          <option v-for="l in TRANSLATE_LANGS" :key="l.value" :value="l.value">{{ l.label }}</option>
+        </select>
+      </div>
+      <p v-if="translateSource === TRANSLATE_SOURCE_AUTO && detectedLang" class="translate-detected">検出：{{ translateLangLabel(detectedLang) }}</p>
+      <div class="translate-panes">
+        <textarea
+          v-model="translateInput"
+          class="translate-input"
+          rows="8"
+          placeholder="翻訳したい文章を貼る"
+          :disabled="translateStatus === 'pending'"
+        ></textarea>
+        <div class="translate-output" aria-live="polite">
+          <p v-if="translateStatus === 'pending'" class="meta"><span class="spinner"></span>翻訳中…</p>
+          <p v-else-if="translateStatus === 'timeout'" class="error">10分経っても返信がありませんでした。もう一度お試しください。</p>
+          <p v-else-if="translateStatus === 'error'" class="error">翻訳できませんでした。もう一度お試しください。</p>
+          <template v-else>{{ translateOutput }}</template>
+        </div>
+      </div>
+      <div class="translate-actions">
+        <button
+          class="primary-btn"
+          type="button"
+          :disabled="translateStatus === 'pending' || !translateInput.trim()"
+          @click="runTranslate"
+        >{{ translateStatus === 'pending' ? '翻訳中…' : '翻訳する' }}</button>
+      </div>
     </template>
 
     <template v-else>

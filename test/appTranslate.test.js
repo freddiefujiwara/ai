@@ -1,0 +1,235 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createApp } from 'vue';
+
+vi.mock('../src/lib/api.js', () => ({
+  exchangeSession: vi.fn(),
+  ask: vi.fn(),
+  answer: vi.fn(),
+  result: vi.fn(),
+  listRequests: vi.fn(),
+  rename: vi.fn(),
+  deleteRequest: vi.fn(),
+}));
+
+import App from '../src/App.vue';
+import { listRequests, ask, result } from '../src/lib/api.js';
+import { buildTranslateRequest } from '../src/lib/translate.js';
+
+let app;
+let el;
+
+async function flush() {
+  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(0);
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  window.history.pushState(null, '', '/');
+  localStorage.clear();
+  localStorage.setItem(
+    'ai:session:v1',
+    JSON.stringify({ token: 'dummy', role: 'owner', expiresAt: '2999-01-01T00:00:00.000Z' }),
+  );
+  localStorage.setItem('ai:seen:v1', '{}');
+  document.body.innerHTML = '';
+  el = document.createElement('div');
+  document.body.appendChild(el);
+  listRequests.mockImplementation(async () => ({ ok: true, requests: [] }));
+});
+
+afterEach(() => {
+  if (app) app.unmount();
+  app = null;
+  vi.useRealTimers();
+  vi.clearAllMocks();
+});
+
+async function mountAndOpenPanel() {
+  app = createApp(App);
+  app.mount(el);
+  await flush();
+  const btn = [...el.querySelectorAll('.chat-actions button')].find((b) => b.textContent.includes('翻訳'));
+  btn.click();
+  await flush();
+}
+
+function setInput(text) {
+  const ta = el.querySelector('.translate-input');
+  ta.value = text;
+  ta.dispatchEvent(new Event('input'));
+}
+
+function setSelect(selector, value) {
+  const sel = el.querySelector(selector);
+  sel.value = value;
+  sel.dispatchEvent(new Event('change'));
+}
+
+describe('translate panel', () => {
+  it('opens with auto-detect source, a target select and two panes; detection is shown', async () => {
+    await mountAndOpenPanel();
+
+    const source = el.querySelector('.translate-source-select');
+    const target = el.querySelector('.translate-target-select');
+    expect(source).not.toBeNull();
+    expect(target).not.toBeNull();
+    expect(source.value).toBe('auto');
+    expect([...source.options].map((o) => o.textContent)).toEqual(['言語を検出する', '日本語', '英語', '中国語']);
+    expect([...target.options].map((o) => o.textContent)).toEqual(['日本語', '英語', '中国語']);
+    expect(target.value).toBe('en');
+    expect(el.querySelector('.translate-input')).not.toBeNull();
+    expect(el.querySelector('.translate-output')).not.toBeNull();
+    expect(el.querySelector('.translate-detected')).toBeNull();
+
+    // The panel's engine defaults to Groq (unlike the chat side).
+    const options = [...el.querySelectorAll('.engine-option')];
+    const groq = options.find((b) => b.textContent.includes('Groq'));
+    const claude = options.find((b) => b.textContent.includes('Muse'));
+    expect(groq.classList.contains('active')).toBe(true);
+    expect(groq.getAttribute('aria-pressed')).toBe('true');
+    expect(claude.classList.contains('active')).toBe(false);
+
+    setInput('Hello, this is a test.');
+    await flush();
+    expect(el.querySelector('.translate-detected')?.textContent).toContain('検出：英語');
+  });
+
+  it('swap fixes the detected language as the source and exchanges the pair', async () => {
+    await mountAndOpenPanel();
+    setInput('Hello, this is a test.');
+    await flush();
+    setSelect('.translate-target-select', 'zh');
+    await flush();
+
+    el.querySelector('.swap-btn').click();
+    await flush();
+    expect(el.querySelector('.translate-source-select').value).toBe('zh');
+    expect(el.querySelector('.translate-target-select').value).toBe('en');
+  });
+
+  it('sends via ask, shows a translating state, then puts the reply in the output pane', async () => {
+    const original = 'これはテストです。';
+    const sent = buildTranslateRequest(original, { target: 'zh' });
+    ask.mockImplementation(async () => ({ ok: true, id: 't1', status: 'pending', engine: 'Muse' }));
+    let calls = 0;
+    result.mockImplementation(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          ok: true, id: 't1', status: 'pending', round: 1, title: '',
+          messages: [{ round: 1, direction: 'out', text: sent, at: '2026-11-25T01:00:00.000Z' }],
+        };
+      }
+      return {
+        ok: true, id: 't1', status: 'replied', round: 1, title: '',
+        messages: [
+          { round: 1, direction: 'out', text: sent, at: '2026-11-25T01:00:00.000Z' },
+          { round: 1, direction: 'in', text: '这是测试。', at: '2026-11-25T01:05:00.000Z' },
+        ],
+      };
+    });
+    await mountAndOpenPanel();
+    setSelect('.translate-target-select', 'zh');
+    setInput(original);
+    await flush();
+
+    el.querySelector('.translate-actions .primary-btn').click();
+    await flush();
+
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0][1]).toBe(sent);
+    // The panel default engine is Groq.
+    expect(ask.mock.calls[0][2]).toBe('groq');
+    const output = el.querySelector('.translate-output');
+    expect(output.textContent).toContain('翻訳中');
+
+    await vi.advanceTimersByTimeAsync(5000);
+    await flush();
+    expect(output.textContent).toContain('这是测试。');
+    expect(output.textContent).not.toContain('翻訳中');
+  });
+
+  it('honours a fixed source language and switching the engine to Muse; swap moves the translation into the input', async () => {
+    const original = '固定の原文です';
+    ask.mockImplementation(async () => ({ ok: true, id: 't2', status: 'replied', engine: 'Muse' }));
+    result.mockImplementation(async () => ({
+      ok: true, id: 't2', status: 'replied', round: 1, title: '',
+      messages: [
+        { round: 1, direction: 'out', text: buildTranslateRequest(original, { source: 'ja', target: 'en' }), at: '2026-11-25T01:00:00.000Z' },
+        { round: 1, direction: 'in', text: 'Translated text.', at: '2026-11-25T01:05:00.000Z' },
+      ],
+    }));
+    await mountAndOpenPanel();
+
+    const claudeOption = [...el.querySelectorAll('.engine-option')]
+      .find((b) => b.textContent.includes('Muse'));
+    claudeOption.click();
+    await flush();
+    setSelect('.translate-source-select', 'ja');
+    setInput(original);
+    await flush();
+
+    el.querySelector('.translate-actions .primary-btn').click();
+    await flush();
+
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0][1]).toBe(buildTranslateRequest(original, { source: 'ja', target: 'en' }));
+    expect(ask.mock.calls[0][2]).toBe('Muse');
+    expect(el.querySelector('.translate-output').textContent).toContain('Translated text.');
+
+    // Swap: en <-> ja, and the translation becomes the new input.
+    el.querySelector('.swap-btn').click();
+    await flush();
+    expect(el.querySelector('.translate-source-select').value).toBe('en');
+    expect(el.querySelector('.translate-target-select').value).toBe('ja');
+    expect(el.querySelector('.translate-input').value).toBe('Translated text.');
+    expect(el.querySelector('.translate-output').textContent).not.toContain('Translated text.');
+  });
+
+  it('shows a timeout message when the backing conversation times out', async () => {
+    ask.mockImplementation(async () => ({ ok: true, id: 't3', status: 'pending', engine: 'Muse' }));
+    result.mockImplementation(async () => ({
+      ok: true, id: 't3', status: 'timeout', round: 1, title: '',
+      messages: [{ round: 1, direction: 'out', text: 'x', at: '2026-11-25T01:00:00.000Z' }],
+    }));
+    await mountAndOpenPanel();
+    setInput('タイムアウトの確認です');
+    await flush();
+    el.querySelector('.translate-actions .primary-btn').click();
+    await flush();
+    expect(el.querySelector('.translate-output').textContent).toContain('10分経っても返信がありませんでした');
+  });
+});
+
+describe('translate requests in the chat history', () => {
+  it('shows only the original text in the own bubble and the thread title', async () => {
+    const original = '履歴に残る原文です';
+    const sent = buildTranslateRequest(original, { target: 'en' });
+    listRequests.mockImplementation(async () => ({
+      ok: true,
+      requests: [{
+        id: 'h1', status: 'replied', round: 1,
+        created_at: '2026-11-25T01:00:00.000Z', last_activity_at: '2026-11-25T01:05:00.000Z',
+        title: '', preview: sent,
+      }],
+    }));
+    result.mockImplementation(async () => ({
+      ok: true, id: 'h1', status: 'replied', round: 1, title: '',
+      messages: [
+        { round: 1, direction: 'out', text: sent, at: '2026-11-25T01:00:00.000Z' },
+        { round: 1, direction: 'in', text: 'Original text in history.', at: '2026-11-25T01:05:00.000Z' },
+      ],
+    }));
+    app = createApp(App);
+    app.mount(el);
+    await flush();
+    el.querySelector('.request-row').click();
+    await flush();
+
+    const out = [...el.querySelectorAll('.bubble')].find((b) => b.classList.contains('out'));
+    expect(out.textContent).toContain(original);
+    expect(out.textContent).not.toContain('訳文のみ');
+    expect(el.querySelector('.thread-title')?.textContent).toContain(original);
+  });
+});

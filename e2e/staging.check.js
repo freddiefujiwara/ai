@@ -725,6 +725,111 @@ test("ai staging header refresh matches reader layout and background behavior", 
   expect(listCalls).toBe(2);
 });
 
+// Translate panel (DeepL-style): a dedicated screen with a source
+// pane and an output pane, a source select defaulting to
+// auto-detect, a target select and a swap button. Running a
+// translation goes through the normal ask flow with a translation
+// instruction wrapped around the text, and the reply lands in the
+// output pane (not the chat bubbles). Same mocked-session setup as
+// above; the ask bodies are captured to assert what went out. All
+// data is dummy data.
+test("ai staging translate panel: panes, swap and output", async ({ page }) => {
+  const sent = [];
+  const state = { messages: [] };
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "ai:session:v1:staging",
+      JSON.stringify({ token: "e2e-dummy-session", role: "owner", expiresAt: "2999-01-01T00:00:00.000Z" }),
+    );
+    if (localStorage.getItem("ai:seen:v1:staging") === null) {
+      localStorage.setItem("ai:seen:v1:staging", "{}");
+    }
+  });
+  await page.route(/script\.google\.com\/macros\//, async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    let action = url.searchParams.get("action");
+    let body = null;
+    if (req.method() === "POST") {
+      try {
+        body = JSON.parse(req.postData() || "{}");
+        action = body.action;
+      } catch {
+        // keep the GET-derived action (null for POSTs)
+      }
+    }
+    sent.push({ method: req.method(), action, body });
+    const json = (obj) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(obj) });
+    if (action === "list") return json({ ok: true, requests: [] });
+    if (action === "ask") {
+      state.messages = [
+        { round: 1, direction: "out", text: body.prompt, at: "2026-11-25T01:00:00.000Z" },
+        { round: 1, direction: "in", text: "这是翻译结果。", at: "2026-11-25T01:05:00.000Z" },
+      ];
+      return json({ ok: true, id: "tr-1", status: "replied", engine: "Muse" });
+    }
+    if (action === "result") {
+      return json({
+        ok: true, id: "tr-1", status: "replied", round: 1, title: "",
+        created_at: "2026-11-25T01:00:00.000Z", last_activity_at: "2026-11-25T01:05:00.000Z",
+        messages: state.messages,
+      });
+    }
+    return json({ ok: false, error: "unknown action" });
+  });
+
+  const resp = await page.goto("/ai/staging/");
+  expect(resp.status()).toBe(200);
+  await page.getByRole("button", { name: "翻訳", exact: true }).click();
+
+  // Panel layout: source select defaults to auto-detect, target
+  // select lists the three languages, both panes are present.
+  const source = page.locator(".translate-source-select");
+  const target = page.locator(".translate-target-select");
+  await expect(source).toBeVisible();
+  await expect(source).toHaveValue("auto");
+  await expect(source.locator("option")).toHaveText(["言語を検出する", "日本語", "英語", "中国語"]);
+  await expect(target.locator("option")).toHaveText(["日本語", "英語", "中国語"]);
+  await expect(page.locator(".translate-input")).toBeVisible();
+  await expect(page.locator(".translate-output")).toBeVisible();
+  // The panel's engine defaults to Groq (the chat side defaults to
+  // Muse); the toggle in the panel can switch it.
+  const groqOption = page.locator(".engine-option", { hasText: "Groq" });
+  await expect(groqOption).toHaveClass(/active/);
+  await expect(groqOption).toHaveAttribute("aria-pressed", "true");
+
+  // Typing Japanese text shows the detected language, and swap
+  // fixes it as the target while the chosen target becomes source.
+  const original = "翻訳パネルの確認用テキストです。";
+  await target.selectOption("zh");
+  await page.locator(".translate-input").fill(original);
+  await expect(page.locator(".translate-detected")).toContainText("検出：日本語");
+  await page.locator(".swap-btn").click();
+  await expect(source).toHaveValue("zh");
+  await expect(target).toHaveValue("ja");
+  await page.locator(".swap-btn").click();
+  await expect(source).toHaveValue("ja");
+  await expect(target).toHaveValue("zh");
+
+  // Run: the ask carries the fixed-source instruction around the
+  // original text, and the reply lands in the output pane.
+  await page.getByRole("button", { name: "翻訳する" }).click();
+  await expect(page.locator(".translate-output")).toContainText("这是翻译结果。");
+  const ask = sent.find((s) => s.action === "ask");
+  expect(ask).toBeTruthy();
+  expect(ask.body.engine).toBe("groq");
+  expect(ask.body.prompt).toContain("次の日本語の文章を中国語に翻訳してください");
+  expect(ask.body.prompt).toContain("訳文のみを返してください");
+  expect(ask.body.prompt.endsWith(`\n\n${original}`)).toBe(true);
+  // Nothing was rendered as chat bubbles on this screen.
+  await expect(page.locator(".bubble")).toHaveCount(0);
+
+  // Back to the list.
+  await page.getByRole("button", { name: "← 一覧に戻る" }).click();
+  await expect(page.getByRole("button", { name: "新しい会話" })).toBeVisible();
+});
+
 // Replies are rendered as Markdown (marked + DOMPurify): structure in
 // the reply becomes real elements, links open in a new tab, and raw
 // HTML / inline images in the reply never reach the DOM. Sent text is
