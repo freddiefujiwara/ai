@@ -69,6 +69,9 @@ describe('groq model select in chat', () => {
     app = createApp(App);
     app.mount(el);
     await flush();
+    // The default screen is the translate panel; go to the list via the logo.
+    el.querySelector('.brand').click();
+    await flush();
     el.querySelector('.chat-actions .primary-btn').click();
     await flush();
 
@@ -114,6 +117,9 @@ describe('groq model select in chat', () => {
     answer.mockImplementation(async () => ({ ok: true, id: 'g1', status: 'replied', round: 2, engine: 'groq' }));
     app = createApp(App);
     app.mount(el);
+    await flush();
+    // The default screen is the translate panel; go to the list via the logo.
+    el.querySelector('.brand').click();
     await flush();
     el.querySelector('.request-row').click();
     await flush();
