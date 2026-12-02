@@ -59,6 +59,9 @@ async function mountAndOpen(resultImpl) {
   app = createApp(App);
   app.mount(el);
   await flush();
+  // The default screen is the translate panel; go to the list via the logo.
+  el.querySelector('.brand').click();
+  await flush();
   el.querySelector('.request-row').click();
   await flush();
 }
@@ -116,6 +119,9 @@ describe('thread view header refresh', () => {
     result.mockImplementation(async () => ({ ok: true, id: 'c1', status: 'pending', round: 1, title: '', messages: [] }));
     app = createApp(App);
     app.mount(el);
+    await flush();
+    // Go to the list via the logo (the default screen is the translate panel).
+    el.querySelector('.brand').click();
     await flush();
     // List view: the button is there.
     expect(el.querySelector('.site-nav .session-note .nav-refresh')).not.toBeNull();

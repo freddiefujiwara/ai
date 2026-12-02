@@ -45,13 +45,13 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
+// The translate panel is the default screen: mounting the app with
+// a session lands on it directly (no list-view button involved).
 async function mountAndOpenPanel() {
   app = createApp(App);
   app.mount(el);
   await flush();
-  const btn = [...el.querySelectorAll('.chat-actions button')].find((b) => b.textContent.includes('翻訳'));
-  btn.click();
-  await flush();
+  expect(el.querySelector('.translate-input')).not.toBeNull();
 }
 
 function setInput(text) {
@@ -67,6 +67,25 @@ function setSelect(selector, value) {
 }
 
 describe('translate panel', () => {
+  it('is the default screen, has no back-to-list button, and the logo leads to the list', async () => {
+    await mountAndOpenPanel();
+
+    // No per-screen way back: the header logo is the way to the list.
+    const back = [...el.querySelectorAll('button')].find((b) => b.textContent.includes('一覧に戻る'));
+    expect(back).toBeUndefined();
+
+    el.querySelector('.brand').click();
+    await flush();
+    expect(el.querySelector('.translate-input')).toBeNull();
+    expect(el.querySelector('.chat-actions')).not.toBeNull();
+
+    // From the list, the 翻訳 button reopens the panel.
+    const btn = [...el.querySelectorAll('.chat-actions button')].find((b) => b.textContent.includes('翻訳'));
+    btn.click();
+    await flush();
+    expect(el.querySelector('.translate-input')).not.toBeNull();
+  });
+
   it('opens with auto-detect source, a target select and two panes; detection is shown', async () => {
     await mountAndOpenPanel();
 
@@ -223,6 +242,9 @@ describe('translate requests in the chat history', () => {
     }));
     app = createApp(App);
     app.mount(el);
+    await flush();
+    // Go to the list via the logo (the default screen is the translate panel).
+    el.querySelector('.brand').click();
     await flush();
     el.querySelector('.request-row').click();
     await flush();

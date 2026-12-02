@@ -71,6 +71,9 @@ async function mountList() {
   app = createApp(App);
   app.mount(el);
   await flush();
+  // The default screen is the translate panel; go to the list via the logo.
+  el.querySelector('.brand').click();
+  await flush();
   expect(items()).toHaveLength(2);
 }
 

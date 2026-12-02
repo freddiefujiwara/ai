@@ -26,7 +26,9 @@ const googleScriptError = ref(false);
 const bootError = ref('');
 const signinEl = ref(null);
 
-const view = ref('list'); // 'list' | 'thread' | 'translate'
+// 起動直後のデフォルト画面は翻訳パネル。会話の深リンクで開いた
+// 場合は onMounted / ログイン完了後にその会話へ切り替える。
+const view = ref('translate'); // 'list' | 'thread' | 'translate'
 const requests = ref([]);
 const listLoading = ref(false);
 const listRefreshing = ref(false);
@@ -161,6 +163,7 @@ async function onCredential(response) {
     const id = pendingThreadId || routeThreadId();
     pendingThreadId = null;
     if (id) await openThread(id, { push: false });
+    else view.value = 'translate';
   } catch (e) {
     bootError.value = 'ログインに失敗しました。このアプリは本人のGoogleアカウントでのみ利用できます。';
   } finally {
@@ -196,7 +199,7 @@ function handleAuthFailure(e) {
   if (e && e.message === 'unauthorized') {
     clearSession();
     session.value = null;
-    view.value = 'list';
+    view.value = 'translate';
     stopPolling();
     bootError.value = 'ログインの有効期限が切れました。もう一度ログインしてください。';
     nextTick(renderSigninButton);
@@ -208,7 +211,7 @@ function handleAuthFailure(e) {
 function signOut() {
   clearSession();
   session.value = null;
-  view.value = 'list';
+  view.value = 'translate';
   currentId.value = null;
   currentTitle.value = '';
   messages.value = [];
@@ -433,6 +436,14 @@ function backToList({ push = true } = {}) {
   loadList();
 }
 
+// ヘッダーのロゴ (ブランド) を押したときの遷移先はトップ = 一覧。
+// どの画面からでも一覧へ戻れるため、画面ごとの「一覧へ戻る」
+// リンクは置かない。翻訳の裏会話のポーリングも止めてから戻る。
+function goHome() {
+  stopTranslatePolling();
+  backToList();
+}
+
 // ブラウザの戻る/進む: URLに合わせて表示を切り替える。URL自体は
 // ブラウザが書き換え済みなので、ここでは push しない。
 async function onPopState() {
@@ -496,11 +507,6 @@ function stopPolling() {
 function openTranslate() {
   stopPolling();
   view.value = 'translate';
-}
-
-function closeTranslate() {
-  stopTranslatePolling();
-  backToList();
 }
 
 // 原文⇄訳先の入れ替え。原文側が自動判定のときは、検出できた言語
@@ -737,7 +743,7 @@ onBeforeUnmount(() => {
   </div>
 
   <nav class="site-nav">
-    <a class="brand" :href="appBase">
+    <a class="brand" :href="appBase" @click.prevent="goHome">
       <span class="brand-mark">智</span>
       <span class="brand-text">
         <span class="brand-name">AI</span>
@@ -808,7 +814,6 @@ onBeforeUnmount(() => {
 
     <template v-else-if="view === 'translate'">
       <div class="translate-head">
-        <button class="ghost-btn" type="button" @click="closeTranslate">← 一覧に戻る</button>
         <span class="thread-title">翻訳</span>
       </div>
       <div class="engine-toggle" role="group" aria-label="相手のAIを選ぶ">
