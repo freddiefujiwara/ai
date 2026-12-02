@@ -146,12 +146,12 @@ describe('detectNewVersion', () => {
 
 describe('buildReloadUrl', () => {
   it('同じパスに時刻クエリを付ける', () => {
-    expect(buildReloadUrl({ pathname: '/ai/', hash: '' }, 1234567890)).toBe('/ai/?v=1234567890');
+    expect(buildReloadUrl({ pathname: '/ai/', hash: '' }, 1234567890)).toBe('/ai/?rv=1234567890');
   });
 
   it('深いパスとハッシュを保つ', () => {
     expect(buildReloadUrl({ pathname: '/ai/staging/', hash: '#share=abc' }, 42)).toBe(
-      '/ai/staging/?v=42#share=abc'
+      '/ai/staging/?rv=42#share=abc'
     );
   });
 });

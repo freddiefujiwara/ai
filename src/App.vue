@@ -6,7 +6,7 @@ import { exchangeSession, ask, answer, result, listRequests, rename, deleteReque
 import { normalizeRequests, mergeMessages, threadTitle, statusLabel, shouldPoll, formatDateTime, displayTitle, normalizeEngine, engineLabel } from './lib/chat.js';
 import { loadEnginePref, saveEnginePref } from './lib/engine.js';
 import { GROQ_MODELS, loadGroqModelPref, saveGroqModelPref } from './lib/model.js';
-import { threadIdFromPath, threadPath, listPath } from './lib/route.js';
+import { threadIdFromPath, listPath, parseRouteQuery, buildRouteUrl } from './lib/route.js';
 import { loadSeen, saveSeen, seedSeen, markSeen, pruneSeen, unreadIds } from './lib/seen.js';
 import { renderMarkdown } from './lib/markdown.js';
 import { buildReloadUrl, detectNewVersion } from './lib/versionCheck.js';
@@ -15,8 +15,8 @@ import {
   buildTranslateRequest, extractOriginalText,
 } from './lib/translate.js';
 
-// スレッド毎URLの土台。本番は "/muse/"、ステージングは
-// "/muse/staging/" (Vite の BASE_URL)。深リンクの復元は
+// スレッド毎URLの土台。本番は "/ai/"、ステージングは
+// "/ai/staging/" (Vite の BASE_URL)。深リンクの復元は
 // index.html / 404.html の spa-github-pages 方式が担う。
 const BASE_URL = import.meta.env.BASE_URL;
 const appBase = listPath(BASE_URL);
@@ -107,26 +107,111 @@ const seenMap = ref(null);
 const unreadIdSet = computed(() => new Set(unreadIds(requests.value, seenMap.value || {})));
 const unreadCount = computed(() => unreadIdSet.value.size);
 // 起動時のURLに会話IDがあり、まだログインしていない場合に保持し、
-// ログイン完了後にその会話を開くための置き場。
+// ログイン完了後にその会話を開くための置き場。クエリの画面・選択
+// 状態も同じく保持し、ログイン完了後に反映する。
 let pendingThreadId = null;
+let pendingRoute = null;
 
 // ---- URL (History API) ----
+// 画面と選択状態はすべて URL で表す (route.js が読み書きの規則)。
+// 会話はパス (/ai/<id>)、画面は ?v=、エンジンは ?e=、Groq の
+// モデルは ?m=、翻訳の言語は ?from= / ?to=。画面遷移と会話の
+// 開閉は履歴に積み (push)、選択だけの変更はその場で置き換える
+// (replace。履歴を汚さない)。
 // 現在のURLが指す会話ID (一覧なら null)。
 function routeThreadId() {
   return threadIdFromPath(window.location.pathname, BASE_URL);
 }
 
-function pushThreadUrl(id) {
-  const path = threadPath(id, BASE_URL);
-  if (window.location.pathname !== path) window.history.pushState(null, '', path);
+// 現在の画面・選択状態が指す URL。
+function currentRouteUrl() {
+  if (view.value === 'thread' && currentId.value) {
+    return buildRouteUrl({
+      base: BASE_URL, threadId: currentId.value,
+      engine: currentEngine.value, model: groqModel.value,
+    });
+  }
+  if (view.value === 'thread') {
+    return buildRouteUrl({
+      base: BASE_URL, view: 'new',
+      engine: newEngine.value, model: groqModel.value,
+    });
+  }
+  if (view.value === 'list') {
+    return buildRouteUrl({ base: BASE_URL, view: 'list' });
+  }
+  return buildRouteUrl({
+    base: BASE_URL, view: 'translate',
+    engine: translateEngine.value, model: groqModel.value,
+    from: translateSource.value, to: translateTarget.value,
+  });
 }
 
-function pushListUrl() {
-  if (window.location.pathname !== appBase) window.history.pushState(null, '', appBase);
+// 現在の状態を URL へ写す。未ログイン時は URL を触らない
+// (深リンクをログイン完了までそのまま保持するため)。
+function syncUrl(push) {
+  if (!session.value) return;
+  const url = currentRouteUrl();
+  if (url === window.location.pathname + window.location.search) return;
+  if (push) window.history.pushState(null, '', url);
+  else window.history.replaceState(null, '', url);
 }
 
-function replaceListUrl() {
-  if (window.location.pathname !== appBase) window.history.replaceState(null, '', appBase);
+function replaceUrl(url) {
+  if (url !== window.location.pathname + window.location.search) {
+    window.history.replaceState(null, '', url);
+  }
+}
+
+// 選択 (エンジン・モデル・翻訳の言語) の変更は、履歴を汚さず
+// URL へ写す。モデルの変更は端末の好み (localStorage) へも
+// 同期する (URL が正で、好みは次に URL が無いときの控え)。
+watch([newEngine, currentEngine, translateEngine, translateSource, translateTarget], () => syncUrl(false));
+watch(groqModel, () => {
+  saveGroqModelPref(groqModel.value);
+  syncUrl(false);
+});
+
+// URL の選択状態を翻訳パネルへ反映する。無い項目はパネルの既定
+// (エンジン Groq・原文は自動検出・訳先は英語) に倒す。モデルは
+// 端末の好みが控えにあるので、URL に無いときは触らない。
+function applyTranslateRoute(route) {
+  translateEngine.value = route.engine || 'groq';
+  if (route.model) groqModel.value = route.model;
+  translateSource.value = route.from || TRANSLATE_SOURCE_AUTO;
+  translateTarget.value = route.to || 'en';
+}
+
+// URL の選択状態を新規会話へ反映する。エンジンが無いときは
+// 端末の好み (前回の選択) に倒す。
+function applyNewRoute(route) {
+  newEngine.value = route.engine || loadEnginePref();
+  if (route.model) groqModel.value = route.model;
+}
+
+// パスに会話IDが無い URL が指す画面へ移る (起動時・ログイン直後・
+// popstate の共通処理)。URL の書き換えは呼び出し側の syncUrl が
+// 担う。reloadList=false は「一覧は取得済み」の起動経路用。
+async function applyScreenRoute(route, { reloadList = true } = {}) {
+  stopPolling();
+  if (route.view === 'list') {
+    currentId.value = null;
+    currentStatus.value = '';
+    currentTitle.value = '';
+    messages.value = [];
+    view.value = 'list';
+    if (reloadList) await loadList();
+  } else if (route.view === 'new') {
+    openNew();
+    applyNewRoute(route);
+  } else {
+    currentId.value = null;
+    currentStatus.value = '';
+    currentTitle.value = '';
+    messages.value = [];
+    view.value = 'translate';
+    applyTranslateRoute(route);
+  }
 }
 
 const year = new Date().getFullYear();
@@ -166,10 +251,18 @@ async function onCredential(response) {
     adoptSession(data);
     await loadList();
     // 深リンクで来てログインした場合は、その会話を直接開く。
+    // それ以外は、保持していた URL の画面・選択状態を反映する。
     const id = pendingThreadId || routeThreadId();
+    const route = pendingRoute || parseRouteQuery(window.location.search);
     pendingThreadId = null;
-    if (id) await openThread(id, { push: false });
-    else view.value = 'translate';
+    pendingRoute = null;
+    if (id) {
+      if (route.model) groqModel.value = route.model;
+      await openThread(id, { push: false });
+    } else {
+      await applyScreenRoute(route, { reloadList: false });
+      syncUrl(false);
+    }
   } catch (e) {
     bootError.value = 'ログインに失敗しました。このアプリは本人のGoogleアカウントでのみ利用できます。';
   } finally {
@@ -222,9 +315,10 @@ function signOut() {
   currentTitle.value = '';
   messages.value = [];
   pendingThreadId = null;
+  pendingRoute = null;
   stopPolling();
   stopTranslatePolling();
-  replaceListUrl();
+  replaceUrl(appBase);
   if (window.google) window.google.accounts.id.disableAutoSelect();
   nextTick(renderSigninButton);
 }
@@ -307,27 +401,26 @@ function refreshThreadInBackground() {
 // ヘッダーの更新ボタンの表示状態は、表示中の画面側の背景更新に合わせる。
 const refreshing = computed(() => (view.value === 'list' ? listRefreshing.value : threadRefreshing.value));
 
-// 上部タブの選択状態。タブは「翻訳」「一覧」「新しい会話」の3つ。
-// 会話を開いている間は文脈として「一覧」側に倒し、新しい会話の
-// 作成画面だけが「新しい会話」タブになる。
+// ヘッダーのタブの選択状態。タブは「翻訳」「一覧」「会話」の3つ。
+// 会話タブは新しい会話の作成画面と、開いている会話の両方を指す。
 const activeTab = computed(() => {
   if (view.value === 'translate') return 'translate';
   if (view.value === 'list') return 'list';
-  return currentId.value ? 'list' : 'new';
+  return 'thread';
 });
 
-// タブの切り替え。会話から離れるときはURLも一覧のものへ戻し、
-// 再読み込みで会話が開き直さないようにする。
+// タブの切り替えは履歴に積む (push)。会話から離れるときは URL も
+// その画面のものへ進め、再読み込みで会話が開き直さないようにする。
 function goTab(tab) {
   if (tab === 'translate') {
     openTranslate();
-    pushListUrl();
+    syncUrl(true);
   } else if (tab === 'list') {
     backToList();
   } else {
     stopPolling();
     openNew();
-    pushListUrl();
+    syncUrl(true);
   }
 }
 
@@ -448,21 +541,21 @@ async function openThread(id, { push = true } = {}) {
     messages.value = [];
     view.value = 'list';
     listError.value = '指定された会話が見つかりませんでした。';
-    replaceListUrl();
+    syncUrl(false);
     loadList();
     return;
   }
-  if (push) pushThreadUrl(id);
+  syncUrl(push);
   if (messages.value.length > 0) await scrollToLatest();
 }
 
 // 一覧への遷移 (削除後など内部都合のもの) は履歴に積む (push) が
 // 原則で、呼び出し側の指定に従う。画面上の戻る導線はヘッダーの
-// タイトルリンクとブラウザの戻るが担う。
+// タブとブラウザの戻るが担う。
 function backToList({ push = true } = {}) {
   stopPolling();
   view.value = 'list';
-  if (push) pushListUrl();
+  syncUrl(push);
   loadList();
 }
 
@@ -471,27 +564,24 @@ function backToList({ push = true } = {}) {
 // 画面ごとの戻るリンクは置かない。
 function goHome() {
   openTranslate();
-  pushListUrl();
+  syncUrl(true);
 }
 
-// ブラウザの戻る/進む: URLに合わせて表示を切り替える。URL自体は
-// ブラウザが書き換え済みなので、ここでは push しない。
+// ブラウザの戻る/進む: URLに合わせて画面と選択状態を復元する。
+// URL自体はブラウザが書き換え済みなので push はせず、最後に
+// 現在の状態で URL を正規化する (replace)。
 async function onPopState() {
   if (!session.value) return;
+  const route = parseRouteQuery(window.location.search);
   const id = routeThreadId();
   if (id) {
+    if (route.model) groqModel.value = route.model;
     if (view.value === 'thread' && currentId.value === id) return;
     await openThread(id, { push: false });
-  } else {
-    if (view.value === 'list') return;
-    stopPolling();
-    currentId.value = null;
-    currentStatus.value = '';
-    currentTitle.value = '';
-    messages.value = [];
-    view.value = 'list';
-    loadList();
+    return;
   }
+  await applyScreenRoute(route);
+  syncUrl(false);
 }
 
 // 戻り値で成否を返す (openThread が「会話が無い」を判別するため)。
@@ -634,7 +724,7 @@ async function send() {
       saveEnginePref(newEngine.value);
       if (newEngine.value === 'groq') saveGroqModelPref(groqModel.value);
       // 新しい会話はIDが発行された時点で、その会話のURLにする。
-      pushThreadUrl(data.id);
+      syncUrl(true);
     } else {
       const data = await answer(
         session.value.token, currentId.value, text,
@@ -755,16 +845,26 @@ onMounted(async () => {
   window.addEventListener('popstate', onPopState);
   document.addEventListener('visibilitychange', onVisibilityChange);
   const initialId = routeThreadId();
+  const initialRoute = parseRouteQuery(window.location.search);
   const saved = loadSession();
   if (saved) {
     session.value = saved;
     seenMap.value = loadSeen();
     await loadList();
-    // 深リンク: URLの会話を直接開く (最下部スクロール込み)。
-    if (initialId && session.value) await openThread(initialId, { push: false });
+    if (initialId && session.value) {
+      // 深リンク: URLの会話を直接開く (最下部スクロール込み)。
+      if (initialRoute.model) groqModel.value = initialRoute.model;
+      await openThread(initialId, { push: false });
+    } else if (session.value) {
+      // URL が指す画面・選択状態で開き、現在の状態を URL へ
+      // replaceState で反映する (パラメータ無しの /ai/ は翻訳画面)。
+      await applyScreenRoute(initialRoute, { reloadList: false });
+      syncUrl(false);
+    }
   } else {
-    // 未ログインならIDを保持し、ログイン完了後に開く。
+    // 未ログインならIDと画面・選択状態を保持し、ログイン完了後に開く。
     pendingThreadId = initialId;
+    pendingRoute = initialRoute;
     renderSigninButton();
   }
 });
@@ -792,7 +892,6 @@ onBeforeUnmount(() => {
         <span class="brand-sub">AIと話す</span>
       </span>
     </a>
-    <span></span>
     <span v-if="session" class="session-note">
       <span v-if="view === 'list' && unreadCount > 0" class="unread-pill">未読 {{ unreadCount }}</span>
       <button
@@ -802,16 +901,16 @@ onBeforeUnmount(() => {
         :disabled="refreshing"
         @click="onManualRefresh"
       >{{ refreshing ? '更新中…' : '更新' }}</button>
+      <span class="nav-tabs" role="tablist" aria-label="画面切替">
+        <button type="button" role="tab" :aria-selected="activeTab === 'translate'" :class="{ active: activeTab === 'translate' }" @click="goTab('translate')">翻訳</button>
+        <button type="button" role="tab" :aria-selected="activeTab === 'list'" :class="{ active: activeTab === 'list' }" @click="goTab('list')">一覧</button>
+        <button type="button" role="tab" :aria-selected="activeTab === 'thread'" :class="{ active: activeTab === 'thread' }" @click="goTab('thread')">会話</button>
+      </span>
       <button class="nav-logout" type="button" @click="signOut">ログアウト</button>
     </span>
   </nav>
 
   <main class="chat-layout">
-    <div v-if="session" class="view-tabs" role="tablist" aria-label="画面切替">
-      <button type="button" role="tab" :aria-selected="activeTab === 'translate'" :class="{ active: activeTab === 'translate' }" @click="goTab('translate')">翻訳</button>
-      <button type="button" role="tab" :aria-selected="activeTab === 'list'" :class="{ active: activeTab === 'list' }" @click="goTab('list')">一覧</button>
-      <button type="button" role="tab" :aria-selected="activeTab === 'new'" :class="{ active: activeTab === 'new' }" @click="goTab('new')">新しい会話</button>
-    </div>
 
     <template v-if="!session">
       <section class="panel center signin-box">
@@ -827,7 +926,7 @@ onBeforeUnmount(() => {
     <template v-else-if="view === 'list'">
       <p v-if="listError" class="error">{{ listError }}</p>
       <p v-if="listLoading" class="meta"><span class="spinner"></span>読み込んでいます…</p>
-      <p v-else-if="requests.length === 0" class="meta">まだ会話がありません。「新しい会話」から始められます。</p>
+      <p v-else-if="requests.length === 0" class="meta">まだ会話がありません。「会話」タブから始められます。</p>
       <ul v-else class="request-list">
         <li v-for="r in requests" :key="r.id" class="request-item">
           <div v-if="confirmDeleteId === r.id" class="delete-confirm">

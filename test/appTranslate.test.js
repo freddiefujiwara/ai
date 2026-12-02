@@ -74,9 +74,9 @@ describe('translate panel', () => {
     const back = [...el.querySelectorAll('button')].find((b) => b.textContent.includes('一覧に戻る'));
     expect(back).toBeUndefined();
 
-    // The tab bar offers 翻訳 / 一覧 / 新しい会話, 翻訳 active.
-    const tabs = [...el.querySelectorAll('.view-tabs button')];
-    expect(tabs.map((b) => b.textContent.trim())).toEqual(['翻訳', '一覧', '新しい会話']);
+    // The header tabs offer 翻訳 / 一覧 / 会話, 翻訳 active.
+    const tabs = [...el.querySelectorAll('.nav-tabs button')];
+    expect(tabs.map((b) => b.textContent.trim())).toEqual(['翻訳', '一覧', '会話']);
     expect(tabs[0].classList.contains('active')).toBe(true);
 
     // The 一覧 tab shows the list; the 翻訳 tab reopens the panel.
@@ -255,7 +255,7 @@ describe('translate requests in the chat history', () => {
     app.mount(el);
     await flush();
     // Go to the list via the 一覧 tab (the default screen is the translate panel).
-    [...el.querySelectorAll('.view-tabs button')].find((b) => b.textContent.includes('一覧')).click();
+    [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('一覧')).click();
     await flush();
     el.querySelector('.request-row').click();
     await flush();
