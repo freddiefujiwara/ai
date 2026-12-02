@@ -1,12 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import {
   normalizeBase, listPath, threadPath, threadIdFromPath, isThreadId,
-  parseRouteQuery, buildRouteUrl, engineToParam, parseEngineParam,
+  parseRoutePath, parseRouteQuery, buildRouteUrl, engineToParam, parseEngineParam,
 } from '../src/lib/route.js';
 
 const PROD = '/muse/';
 const STAGING = '/muse/staging/';
 const ID = 'abc123-def_456';
+const EMPTY = { view: null, threadId: null, engine: null, model: null, from: null, to: null };
 
 describe('normalizeBase / listPath', () => {
   it('keeps a well-formed base and repairs missing slashes', () => {
@@ -30,6 +31,8 @@ describe('threadPath', () => {
     expect(threadPath('', PROD)).toBe('/muse/');
     expect(threadPath('a/b', PROD)).toBe('/muse/');
     expect(threadPath(null, PROD)).toBe('/muse/');
+    // reserved view words are not thread ids
+    expect(threadPath('list', PROD)).toBe('/muse/');
   });
 });
 
@@ -43,6 +46,8 @@ describe('threadIdFromPath', () => {
     expect(threadIdFromPath('/muse/123e4567-e89b-12d3-a456-426614174000', PROD)).toBe(
       '123e4567-e89b-12d3-a456-426614174000',
     );
+    // engine segments after the id do not hide the id
+    expect(threadIdFromPath(`/muse/${ID}/groq/20b`, PROD)).toBe(ID);
   });
 
   it('returns null for the list path and for other apps', () => {
@@ -52,7 +57,10 @@ describe('threadIdFromPath', () => {
     expect(threadIdFromPath('/', PROD)).toBeNull();
   });
 
-  it('returns null for multi-segment or invalid-character paths', () => {
+  it('returns null for view paths and invalid paths', () => {
+    expect(threadIdFromPath('/muse/list', PROD)).toBeNull();
+    expect(threadIdFromPath('/muse/new/claude', PROD)).toBeNull();
+    expect(threadIdFromPath('/muse/translate/auto-en', PROD)).toBeNull();
     expect(threadIdFromPath('/muse/a/b', PROD)).toBeNull();
     expect(threadIdFromPath('/muse/staging/extra', PROD)).toBeNull();
     expect(threadIdFromPath('/muse/a%20b', PROD)).toBeNull();
@@ -75,6 +83,9 @@ describe('isThreadId', () => {
     expect(isThreadId('a/b')).toBe(false);
     expect(isThreadId('')).toBe(false);
     expect(isThreadId(42)).toBe(false);
+    expect(isThreadId('list')).toBe(false);
+    expect(isThreadId('new')).toBe(false);
+    expect(isThreadId('translate')).toBe(false);
   });
 });
 
@@ -91,7 +102,134 @@ describe('engine param', () => {
   });
 });
 
-describe('parseRouteQuery', () => {
+describe('parseRoutePath', () => {
+  it('reads the bare base as no specific state', () => {
+    expect(parseRoutePath('/ai/', '/ai/')).toEqual(EMPTY);
+    expect(parseRoutePath('/ai/staging/', '/ai/staging/')).toEqual(EMPTY);
+    expect(parseRoutePath('/other/', '/ai/')).toEqual(EMPTY);
+    expect(parseRoutePath(null, '/ai/')).toEqual(EMPTY);
+  });
+
+  it('reads the list and new paths', () => {
+    expect(parseRoutePath('/ai/list', '/ai/')).toEqual({ ...EMPTY, view: 'list' });
+    expect(parseRoutePath('/ai/new', '/ai/')).toEqual({ ...EMPTY, view: 'new' });
+    expect(parseRoutePath('/ai/new/claude', '/ai/')).toEqual({
+      ...EMPTY, view: 'new', engine: 'Muse',
+    });
+    expect(parseRoutePath('/ai/new/groq/20b', '/ai/')).toEqual({
+      ...EMPTY, view: 'new', engine: 'groq', model: 'openai/gpt-oss-20b',
+    });
+    expect(parseRoutePath('/ai/staging/new/groq/qwen', '/ai/staging/')).toEqual({
+      ...EMPTY, view: 'new', engine: 'groq', model: 'qwen/qwen3.8-27b',
+    });
+  });
+
+  it('reads the translate path with the language pair and the engine', () => {
+    expect(parseRoutePath('/ai/translate/auto-en', '/ai/')).toEqual({
+      ...EMPTY, view: 'translate', from: 'auto', to: 'en',
+    });
+    expect(parseRoutePath('/ai/translate/ja-zh/claude', '/ai/')).toEqual({
+      ...EMPTY, view: 'translate', from: 'ja', to: 'zh', engine: 'Muse',
+    });
+    expect(parseRoutePath('/ai/translate/zh-ja/groq/120b', '/ai/')).toEqual({
+      ...EMPTY, view: 'translate', from: 'zh', to: 'ja', engine: 'groq', model: 'openai/gpt-oss-120b',
+    });
+    // the pair may be omitted (defaults are the caller's business)
+    expect(parseRoutePath('/ai/translate', '/ai/')).toEqual({ ...EMPTY, view: 'translate' });
+    expect(parseRoutePath('/ai/translate/groq', '/ai/')).toEqual({
+      ...EMPTY, view: 'translate', engine: 'groq',
+    });
+  });
+
+  it('reads a thread path with optional engine segments', () => {
+    expect(parseRoutePath(`/ai/${ID}`, '/ai/')).toEqual({ ...EMPTY, threadId: ID });
+    expect(parseRoutePath(`/ai/${ID}/claude`, '/ai/')).toEqual({
+      ...EMPTY, threadId: ID, engine: 'Muse',
+    });
+    expect(parseRoutePath(`/ai/${ID}/groq/qwen`, '/ai/')).toEqual({
+      ...EMPTY, threadId: ID, engine: 'groq', model: 'qwen/qwen3.8-27b',
+    });
+  });
+
+  it('falls back to nulls for unknown model keys and malformed tails', () => {
+    // unknown model key: engine stands, model is null (caller defaults it)
+    expect(parseRoutePath('/ai/new/groq/999b', '/ai/')).toEqual({
+      ...EMPTY, view: 'new', engine: 'groq', model: null,
+    });
+    expect(parseRoutePath('/ai/list/extra', '/ai/')).toEqual(EMPTY);
+    expect(parseRoutePath('/ai/new/claude/20b', '/ai/')).toEqual(EMPTY);
+    expect(parseRoutePath('/ai/translate/fr-en', '/ai/')).toEqual({
+      ...EMPTY, view: 'translate',
+    });
+    expect(parseRoutePath('/ai/translate/auto-auto', '/ai/')).toEqual({
+      ...EMPTY, view: 'translate',
+    });
+  });
+});
+
+describe('buildRouteUrl', () => {
+  it('builds the translate URL as a path with every selection', () => {
+    expect(buildRouteUrl({
+      base: '/ai/', view: 'translate', engine: 'groq',
+      model: 'openai/gpt-oss-20b', from: 'ja', to: 'zh',
+    })).toBe('/ai/translate/ja-zh/groq/20b');
+    expect(buildRouteUrl({
+      base: '/ai/', view: 'translate', engine: 'Muse', from: 'auto', to: 'en',
+    })).toBe('/ai/translate/auto-en/claude');
+  });
+
+  it('fills defaults for the translate view', () => {
+    expect(buildRouteUrl({ base: '/ai/', view: 'translate', engine: 'groq' }))
+      .toBe('/ai/translate/auto-en/groq/120b');
+    // no view at all is the translate screen (bare /ai/)
+    expect(buildRouteUrl({ base: '/ai/' }))
+      .toBe('/ai/translate/auto-en/claude');
+  });
+
+  it('builds the list and new URLs as paths', () => {
+    expect(buildRouteUrl({ base: '/ai/', view: 'list', engine: 'groq', from: 'ja' }))
+      .toBe('/ai/list');
+    expect(buildRouteUrl({
+      base: '/ai/', view: 'new', engine: 'Muse', model: 'openai/gpt-oss-20b',
+    })).toBe('/ai/new/claude');
+    expect(buildRouteUrl({
+      base: '/ai/', view: 'new', engine: 'groq', model: 'bad-model',
+    })).toBe('/ai/new/groq/120b');
+    expect(buildRouteUrl({
+      base: '/ai/staging/', view: 'new', engine: 'groq', model: 'qwen/qwen3.8-27b',
+    })).toBe('/ai/staging/new/groq/qwen');
+  });
+
+  it('builds a thread URL from the path plus the engine segments', () => {
+    expect(buildRouteUrl({ base: '/ai/', threadId: ID, engine: 'Muse' }))
+      .toBe(`/ai/${ID}/claude`);
+    expect(buildRouteUrl({
+      base: '/ai/staging/', threadId: ID, engine: 'groq', model: 'qwen/qwen3.8-27b',
+    })).toBe(`/ai/staging/${ID}/groq/qwen`);
+  });
+
+  it('round-trips with parseRoutePath', () => {
+    const cases = [
+      { view: 'translate', engine: 'groq', model: 'openai/gpt-oss-20b', from: 'ja', to: 'zh' },
+      { view: 'translate', engine: 'Muse', model: null, from: 'auto', to: 'en' },
+      { view: 'list', engine: null, model: null, from: null, to: null },
+      { view: 'new', engine: 'groq', model: 'qwen/qwen3.8-27b', from: null, to: null },
+      { view: 'new', engine: 'Muse', model: null, from: null, to: null },
+    ];
+    for (const c of cases) {
+      const url = buildRouteUrl({ base: '/ai/', ...c });
+      expect(parseRoutePath(url, '/ai/')).toEqual({ ...c, threadId: null });
+    }
+    const threadUrl = buildRouteUrl({
+      base: '/ai/', threadId: ID, engine: 'groq', model: 'openai/gpt-oss-120b',
+    });
+    expect(parseRoutePath(threadUrl, '/ai/')).toEqual({
+      view: null, threadId: ID, engine: 'groq', model: 'openai/gpt-oss-120b', from: null, to: null,
+    });
+  });
+});
+
+describe('parseRouteQuery (legacy PR #21 query form, read-only)', () => {
   it('reads the view and the selections', () => {
     expect(parseRouteQuery('?v=list')).toEqual({
       view: 'list', engine: null, model: null, from: null, to: null,
@@ -111,59 +249,12 @@ describe('parseRouteQuery', () => {
     const empty = { view: null, engine: null, model: null, from: null, to: null };
     expect(parseRouteQuery('')).toEqual(empty);
     expect(parseRouteQuery('?v=thread&e=x&m=llama&from=fr&to=auto')).toEqual(empty);
+    expect(parseRouteQuery('?rv=123')).toEqual(empty);
     expect(parseRouteQuery(null)).toEqual(empty);
     expect(parseRouteQuery(undefined)).toEqual(empty);
   });
 
   it('accepts a URLSearchParams instance', () => {
     expect(parseRouteQuery(new URLSearchParams('v=list')).view).toBe('list');
-  });
-});
-
-describe('buildRouteUrl', () => {
-  it('builds the translate URL with every selection', () => {
-    expect(buildRouteUrl({
-      base: '/ai/', view: 'translate', engine: 'groq',
-      model: 'openai/gpt-oss-20b', from: 'ja', to: 'zh',
-    })).toBe('/ai/?v=translate&e=groq&m=openai%2Fgpt-oss-20b&from=ja&to=zh');
-  });
-
-  it('fills defaults for the translate view', () => {
-    expect(buildRouteUrl({ base: '/ai/', view: 'translate', engine: 'groq' }))
-      .toBe('/ai/?v=translate&e=groq&m=openai%2Fgpt-oss-120b&from=auto&to=en');
-    // no view at all is the translate screen (bare /ai/)
-    expect(buildRouteUrl({ base: '/ai/' }))
-      .toBe('/ai/?v=translate&e=claude&from=auto&to=en');
-  });
-
-  it('omits the model unless the engine is groq', () => {
-    expect(buildRouteUrl({
-      base: '/ai/', view: 'new', engine: 'Muse', model: 'openai/gpt-oss-20b',
-    })).toBe('/ai/?v=new&e=claude');
-    expect(buildRouteUrl({
-      base: '/ai/', view: 'new', engine: 'groq', model: 'bad-model',
-    })).toBe('/ai/?v=new&e=groq&m=openai%2Fgpt-oss-120b');
-  });
-
-  it('builds the list URL with only v=list', () => {
-    expect(buildRouteUrl({ base: '/ai/', view: 'list', engine: 'groq', from: 'ja' }))
-      .toBe('/ai/?v=list');
-  });
-
-  it('builds a thread URL from the path plus the engine/model', () => {
-    expect(buildRouteUrl({ base: '/ai/', threadId: ID, engine: 'Muse' }))
-      .toBe(`/ai/${ID}?e=claude`);
-    expect(buildRouteUrl({
-      base: '/ai/staging/', threadId: ID, engine: 'groq', model: 'qwen/qwen3.8-27b',
-    })).toBe(`/ai/staging/${ID}?e=groq&m=qwen%2Fqwen3.8-27b`);
-  });
-
-  it('round-trips with parseRouteQuery', () => {
-    const url = buildRouteUrl({
-      base: '/ai/', view: 'translate', engine: 'Muse', from: 'zh', to: 'ja',
-    });
-    expect(parseRouteQuery(url.slice(url.indexOf('?')))).toEqual({
-      view: 'translate', engine: 'Muse', model: null, from: 'zh', to: 'ja',
-    });
   });
 });

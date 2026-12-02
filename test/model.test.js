@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   GROQ_MODELS, DEFAULT_GROQ_MODEL, GROQ_MODEL_PREF_KEY,
   normalizeGroqModel, loadGroqModelPref, saveGroqModelPref,
+  groqModelToKey, groqModelFromKey,
 } from '../src/lib/model.js';
 
 function fakeStorage(initial = {}) {
@@ -29,6 +30,31 @@ describe('groq model list', () => {
     expect(normalizeGroqModel('acme/not-a-model')).toBe(DEFAULT_GROQ_MODEL);
     expect(normalizeGroqModel(undefined)).toBe(DEFAULT_GROQ_MODEL);
     expect(normalizeGroqModel(null)).toBe(DEFAULT_GROQ_MODEL);
+  });
+});
+
+describe('groq model URL keys', () => {
+  it('converts between model ids and short keys', () => {
+    expect(groqModelToKey('openai/gpt-oss-120b')).toBe('120b');
+    expect(groqModelToKey('openai/gpt-oss-20b')).toBe('20b');
+    expect(groqModelToKey('qwen/qwen3.8-27b')).toBe('qwen');
+    expect(groqModelFromKey('120b')).toBe('openai/gpt-oss-120b');
+    expect(groqModelFromKey('20b')).toBe('openai/gpt-oss-20b');
+    expect(groqModelFromKey('qwen')).toBe('qwen/qwen3.8-27b');
+  });
+
+  it('round-trips every offered model', () => {
+    for (const m of GROQ_MODELS) {
+      expect(groqModelFromKey(groqModelToKey(m.value))).toBe(m.value);
+    }
+  });
+
+  it('falls back for unknown values', () => {
+    expect(groqModelToKey('acme/not-a-model')).toBe('120b');
+    expect(groqModelToKey(undefined)).toBe('120b');
+    expect(groqModelFromKey('999b')).toBeNull();
+    expect(groqModelFromKey('')).toBeNull();
+    expect(groqModelFromKey(null)).toBeNull();
   });
 });
 
