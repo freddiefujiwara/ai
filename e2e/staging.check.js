@@ -703,7 +703,8 @@ test("ai staging header refresh matches reader layout and background behavior", 
   await expect(refresh).toBeVisible();
   await expect(refresh).toHaveText("更新");
   await expect(page.locator(".chat-actions .nav-refresh")).toHaveCount(0);
-  await expect(page.locator(".chat-actions button")).toHaveCount(1);
+  // The action row holds only "新しい会話" and "翻訳" (no refresh).
+  await expect(page.locator(".chat-actions button")).toHaveCount(2);
 
   // The reply lands; a manual refresh picks it up in the background.
   state.requests = [
