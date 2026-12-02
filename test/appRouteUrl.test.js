@@ -196,6 +196,72 @@ describe('URL carries the view and the selections as a path', () => {
   });
 });
 
+describe('translate default model follows the languages', () => {
+  it('picks qwen when the target is Chinese and no model is specified', async () => {
+    await mountAt('/ai/translate/auto-zh');
+    expect(el.querySelector('#translate-model-select').value).toBe('qwen/qwen3.8-27b');
+    expect(window.location.pathname).toBe('/ai/translate/auto-zh/groq/qwen');
+    // The automatic default does not overwrite the saved preference.
+    expect(localStorage.getItem('ai:groq-model:v1')).toBeNull();
+  });
+
+  it('picks qwen when the source is Chinese', async () => {
+    await mountAt('/ai/translate/zh-ja/groq');
+    expect(el.querySelector('#translate-model-select').value).toBe('qwen/qwen3.8-27b');
+    expect(window.location.pathname).toBe('/ai/translate/zh-ja/groq/qwen');
+  });
+
+  it('an explicit model in the URL wins over the Chinese default', async () => {
+    await mountAt('/ai/translate/auto-zh/groq/20b');
+    expect(el.querySelector('#translate-model-select').value).toBe('openai/gpt-oss-20b');
+    expect(window.location.pathname).toBe('/ai/translate/auto-zh/groq/20b');
+  });
+
+  it('the Chinese default wins over the saved preference', async () => {
+    localStorage.setItem('ai:groq-model:v1', 'openai/gpt-oss-20b');
+    await mountAt('/ai/translate/auto-zh');
+    expect(el.querySelector('#translate-model-select').value).toBe('qwen/qwen3.8-27b');
+    // ...and the preference itself is left untouched.
+    expect(localStorage.getItem('ai:groq-model:v1')).toBe('openai/gpt-oss-20b');
+  });
+
+  it('without Chinese, the saved preference is the default', async () => {
+    localStorage.setItem('ai:groq-model:v1', 'openai/gpt-oss-20b');
+    await mountAt('/ai/translate/auto-en');
+    expect(el.querySelector('#translate-model-select').value).toBe('openai/gpt-oss-20b');
+    expect(window.location.pathname).toBe('/ai/translate/auto-en/groq/20b');
+  });
+
+  it('follows a language change to Chinese while the model is automatic', async () => {
+    await mountAt('/ai/');
+    expect(el.querySelector('#translate-model-select').value).toBe('openai/gpt-oss-120b');
+    setSelect('.translate-target-select', 'zh');
+    await flush();
+    expect(el.querySelector('#translate-model-select').value).toBe('qwen/qwen3.8-27b');
+    expect(window.location.pathname).toBe('/ai/translate/auto-zh/groq/qwen');
+    // ...and follows back when Chinese leaves the pair.
+    setSelect('.translate-target-select', 'en');
+    await flush();
+    expect(el.querySelector('#translate-model-select').value).toBe('openai/gpt-oss-120b');
+    expect(window.location.pathname).toBe('/ai/translate/auto-en/groq/120b');
+  });
+
+  it('keeps an explicitly chosen model across language changes', async () => {
+    await mountAt('/ai/translate/auto-zh');
+    expect(el.querySelector('#translate-model-select').value).toBe('qwen/qwen3.8-27b');
+    setSelect('#translate-model-select', 'openai/gpt-oss-20b');
+    await flush();
+    expect(localStorage.getItem('ai:groq-model:v1')).toBe('openai/gpt-oss-20b');
+    setSelect('.translate-target-select', 'ja');
+    await flush();
+    expect(el.querySelector('#translate-model-select').value).toBe('openai/gpt-oss-20b');
+    expect(window.location.pathname).toBe('/ai/translate/auto-ja/groq/20b');
+    setSelect('.translate-target-select', 'zh');
+    await flush();
+    expect(el.querySelector('#translate-model-select').value).toBe('openai/gpt-oss-20b');
+  });
+});
+
 describe('legacy query URLs (PR #21) migrate to paths', () => {
   it('opens the list from ?v=list and rewrites the URL to /ai/list', async () => {
     await mountAt('/ai/?v=list');

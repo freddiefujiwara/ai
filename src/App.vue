@@ -49,6 +49,37 @@ const effectiveEngine = computed(() => (currentId.value ? currentEngine.value : 
 // リスト外は送っても既定に倒れる。
 const groqModel = ref('openai/gpt-oss-120b');
 try { groqModel.value = loadGroqModelPref(); } catch { /* 既定のモデル */ }
+// 翻訳画面でのモデルが「明示的に選ばれた」かどうか。明示の出所は
+// URL のモデル指定と、モデル選択プルダウンでの変更 (チャット側
+// での選択も引き継ぎとして明示扱い)。false の間は「自動の既定」
+// で、下の autoTranslateModel が言語に追随して入れ替える。
+const modelExplicit = ref(false);
+// 自動の既定で groqModel を入れ替えている最中の印。watch 側で
+// 「自動の既定は端末の好みに保存しない」ために使う。
+let applyingAutoModel = false;
+
+// 翻訳画面のモデルの自動の既定。中国語 (zh) が原文・訳先の
+// どちらかに含まれれば Qwen、それ以外は端末の好み (無ければ
+// 既定の 120B)。優先順位は: URL の明示 > 利用者の明示選択 >
+// 中国語が絡む場合の Qwen > 保存済みの好み > 既定の 120B。
+// 自動で入れ替えた値は好みへ保存しない (好みは明示選択だけが
+// 更新する)。
+function autoTranslateModel() {
+  const zh = translateSource.value === 'zh' || translateTarget.value === 'zh';
+  const target = zh ? 'qwen/qwen3.8-27b' : loadGroqModelPref();
+  if (groqModel.value !== target) {
+    applyingAutoModel = true;
+    groqModel.value = target;
+  }
+}
+
+// モデル選択プルダウンの変更 = 明示選択。以後は言語が変わっても
+// 自動の既定には戻さない。
+function onGroqModelChange(event) {
+  applyingAutoModel = false;
+  groqModel.value = event.target.value;
+  modelExplicit.value = true;
+}
 const composerPlaceholder = computed(() =>
   effectiveEngine.value === 'groq' ? 'Groqへの質問を書く（即時応答）' : 'Claudeへの依頼を書く');
 // 翻訳パネル (DeepL 式の専用画面)。原文・訳先・訳文と実行状態を
@@ -193,20 +224,39 @@ function replaceUrl(url) {
 // 選択 (エンジン・モデル・翻訳の言語) の変更は、履歴を汚さず
 // URL へ写す。モデルの変更は端末の好み (localStorage) へも
 // 同期する (URL が正で、好みは次に URL が無いときの控え)。
-watch([newEngine, currentEngine, translateEngine, translateSource, translateTarget], () => syncUrl(false));
+watch([newEngine, currentEngine, translateEngine, translateSource, translateTarget], () => {
+  // 翻訳の言語が変わったら、モデルが自動の既定のままなら
+  // 言語に追随させる (中国語が絡めば Qwen)。明示選択済みは不変。
+  if (view.value === 'translate' && !modelExplicit.value) autoTranslateModel();
+  syncUrl(false);
+});
 watch(groqModel, () => {
-  saveGroqModelPref(groqModel.value);
+  // 自動の既定での入れ替えは端末の好みに保存しない。
+  if (applyingAutoModel) {
+    applyingAutoModel = false;
+  } else {
+    saveGroqModelPref(groqModel.value);
+  }
   syncUrl(false);
 });
 
 // URL の選択状態を翻訳パネルへ反映する。無い項目はパネルの既定
 // (エンジン Groq・原文は自動検出・訳先は英語) に倒す。モデルは
-// 端末の好みが控えにあるので、URL に無いときは触らない。
+// URL の指定が最優先で、無いときは自動の既定 (autoTranslateModel)
+// に倒す。
 function applyTranslateRoute(route) {
   translateEngine.value = route.engine || 'groq';
-  if (route.model) groqModel.value = route.model;
   translateSource.value = route.from || TRANSLATE_SOURCE_AUTO;
   translateTarget.value = route.to || 'en';
+  if (route.model) {
+    // URL のモデル指定が最優先で、明示選択として扱う。
+    modelExplicit.value = true;
+    groqModel.value = route.model;
+  } else {
+    // モデル未指定なら自動の既定 (中国語が絡めば Qwen)。
+    modelExplicit.value = false;
+    autoTranslateModel();
+  }
 }
 
 // URL の選択状態を新規会話へ反映する。エンジンが無いときは
@@ -654,6 +704,9 @@ function stopPolling() {
 function openTranslate() {
   stopPolling();
   view.value = 'translate';
+  // タブで入ったときも、モデルが自動の既定のままなら言語に
+  // 追随させる。
+  if (!modelExplicit.value) autoTranslateModel();
 }
 
 // 原文⇄訳先の入れ替え。原文側が自動判定のときは、検出できた言語
@@ -1004,7 +1057,7 @@ onBeforeUnmount(() => {
       </div>
       <div v-if="translateEngine === 'groq'" class="model-select-row">
         <label class="model-select-label" for="translate-model-select">モデル</label>
-        <select id="translate-model-select" v-model="groqModel" class="model-select" aria-label="Groqのモデル">
+        <select id="translate-model-select" :value="groqModel" @change="onGroqModelChange" class="model-select" aria-label="Groqのモデル">
           <option v-for="m in GROQ_MODELS" :key="m.value" :value="m.value">{{ m.label }}</option>
         </select>
       </div>
@@ -1120,7 +1173,7 @@ onBeforeUnmount(() => {
       </div>
       <div v-if="effectiveEngine === 'groq'" class="model-select-row">
         <label class="model-select-label" for="chat-model-select">モデル</label>
-        <select id="chat-model-select" v-model="groqModel" class="model-select" aria-label="Groqのモデル">
+        <select id="chat-model-select" :value="groqModel" @change="onGroqModelChange" class="model-select" aria-label="Groqのモデル">
           <option v-for="m in GROQ_MODELS" :key="m.value" :value="m.value">{{ m.label }}</option>
         </select>
       </div>
