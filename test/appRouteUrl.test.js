@@ -1,0 +1,204 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createApp } from 'vue';
+
+vi.mock('../src/lib/api.js', () => ({
+  exchangeSession: vi.fn(),
+  ask: vi.fn(),
+  answer: vi.fn(),
+  result: vi.fn(),
+  listRequests: vi.fn(),
+  rename: vi.fn(),
+  deleteRequest: vi.fn(),
+}));
+
+import App from '../src/App.vue';
+import { listRequests, result } from '../src/lib/api.js';
+
+const THREAD = {
+  id: 'c1', status: 'replied', round: 1,
+  created_at: '2026-11-25T01:00:00.000Z', last_activity_at: '2026-11-25T01:05:00.000Z',
+  title: '', preview: 'URL確認用の会話',
+};
+
+let app;
+let el;
+
+async function flush() {
+  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(0);
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  window.history.pushState(null, '', '/');
+  localStorage.clear();
+  localStorage.setItem(
+    'ai:session:v1',
+    JSON.stringify({ token: 'dummy', role: 'owner', expiresAt: '2999-01-01T00:00:00.000Z' }),
+  );
+  localStorage.setItem('ai:seen:v1', '{}');
+  document.body.innerHTML = '';
+  el = document.createElement('div');
+  document.body.appendChild(el);
+  listRequests.mockImplementation(async () => ({ ok: true, requests: [{ ...THREAD }] }));
+  result.mockImplementation(async () => ({
+    ok: true, id: 'c1', status: 'replied', round: 1, title: '',
+    messages: [
+      { round: 1, direction: 'out', text: '依頼です', at: '2026-11-25T01:00:00.000Z' },
+      { round: 1, direction: 'in', text: '返信です', at: '2026-11-25T01:05:00.000Z' },
+    ],
+  }));
+});
+
+afterEach(() => {
+  if (app) app.unmount();
+  app = null;
+  vi.useRealTimers();
+  vi.clearAllMocks();
+});
+
+async function mountAt(url) {
+  window.history.pushState(null, '', url);
+  app = createApp(App);
+  app.mount(el);
+  await flush();
+}
+
+function query() {
+  return new URLSearchParams(window.location.search);
+}
+
+function tab(label) {
+  return [...el.querySelectorAll('.site-nav .nav-tabs button')]
+    .find((b) => b.textContent.trim() === label);
+}
+
+function setSelect(selector, value) {
+  const sel = el.querySelector(selector);
+  sel.value = value;
+  sel.dispatchEvent(new Event('change'));
+}
+
+describe('URL carries the view and the selections', () => {
+  it('reflects the default state into the URL on load (replace, no new history entry)', async () => {
+    const before = window.history.length;
+    await mountAt('/ai/');
+    // Bare /ai/ is the translate screen; the state is written back.
+    expect(el.querySelector('.translate-input')).not.toBeNull();
+    expect(window.location.pathname).toBe('/ai/');
+    expect(query().get('v')).toBe('translate');
+    expect(query().get('e')).toBe('groq');
+    expect(query().get('from')).toBe('auto');
+    expect(query().get('to')).toBe('en');
+    expect(window.history.length).toBe(before + 1); // only mountAt's pushState
+  });
+
+  it('opens the list directly from ?v=list', async () => {
+    await mountAt('/ai/?v=list');
+    expect(el.querySelector('.req-title')?.textContent).toContain('URL確認用の会話');
+    expect(tab('一覧').classList.contains('active')).toBe(true);
+  });
+
+  it('restores the translate selections from the URL', async () => {
+    await mountAt('/ai/?v=translate&e=claude&from=ja&to=zh');
+    const muse = [...el.querySelectorAll('.engine-option')]
+      .find((b) => b.textContent.includes('Muse'));
+    expect(muse.classList.contains('active')).toBe(true);
+    expect(el.querySelector('.translate-source-select').value).toBe('ja');
+    expect(el.querySelector('.translate-target-select').value).toBe('zh');
+    // The URL wins over the model pref: no m means the pref stands,
+    // and the engine is Muse so no model select is shown.
+    expect(el.querySelector('#translate-model-select')).toBeNull();
+  });
+
+  it('restores the new-conversation engine and model from the URL and syncs the pref', async () => {
+    await mountAt('/ai/?v=new&e=groq&m=openai/gpt-oss-20b');
+    expect(el.querySelector('.thread-title')?.textContent).toContain('新しい会話');
+    const groq = [...el.querySelectorAll('.engine-option')]
+      .find((b) => b.textContent.includes('Groq'));
+    expect(groq.classList.contains('active')).toBe(true);
+    expect(el.querySelector('#chat-model-select').value).toBe('openai/gpt-oss-20b');
+    expect(localStorage.getItem('ai:groq-model:v1')).toBe('openai/gpt-oss-20b');
+    expect(tab('会話').classList.contains('active')).toBe(true);
+  });
+
+  it('selection changes replace the URL (no history growth) and sync the model pref', async () => {
+    await mountAt('/ai/?v=new&e=groq');
+    const before = window.history.length;
+    setSelect('#chat-model-select', 'qwen/qwen3.8-27b');
+    await flush();
+    expect(query().get('m')).toBe('qwen/qwen3.8-27b');
+    expect(localStorage.getItem('ai:groq-model:v1')).toBe('qwen/qwen3.8-27b');
+    expect(window.history.length).toBe(before);
+
+    // Switching the engine to Muse drops the model from the URL.
+    const claudeBtn = [...el.querySelectorAll('.engine-option')]
+      .find((b) => b.textContent.includes('Muse'));
+    claudeBtn.click();
+    await flush();
+    expect(query().get('e')).toBe('claude');
+    expect(query().get('m')).toBeNull();
+    expect(window.history.length).toBe(before);
+  });
+
+  it('translate language changes replace the URL', async () => {
+    await mountAt('/ai/');
+    const before = window.history.length;
+    setSelect('.translate-target-select', 'ja');
+    await flush();
+    expect(query().get('to')).toBe('ja');
+    setSelect('.translate-source-select', 'zh');
+    await flush();
+    expect(query().get('from')).toBe('zh');
+    expect(window.history.length).toBe(before);
+  });
+
+  it('tab switches push history; opening a conversation gives it its own URL', async () => {
+    await mountAt('/ai/');
+    const before = window.history.length;
+    tab('一覧').click();
+    await flush();
+    expect(window.history.length).toBe(before + 1);
+    expect(query().get('v')).toBe('list');
+
+    el.querySelector('.request-row').click();
+    await flush();
+    expect(window.history.length).toBe(before + 2);
+    expect(window.location.pathname).toBe('/ai/c1');
+    expect(query().get('e')).toBe('claude');
+    expect(el.textContent).toContain('返信です');
+  });
+
+  it('popstate restores the screen and the selections', async () => {
+    await mountAt('/ai/?v=translate&e=claude&from=ja&to=zh');
+    tab('一覧').click();
+    await flush();
+    expect(el.querySelector('.req-title')).not.toBeNull();
+
+    window.history.pushState(null, '', '/ai/?v=translate&e=claude&from=ja&to=zh');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await flush();
+    expect(el.querySelector('.translate-input')).not.toBeNull();
+    expect(el.querySelector('.translate-source-select').value).toBe('ja');
+    expect(el.querySelector('.translate-target-select').value).toBe('zh');
+    const claudeBtn = [...el.querySelectorAll('.engine-option')]
+      .find((b) => b.textContent.includes('Muse'));
+    expect(claudeBtn.classList.contains('active')).toBe(true);
+  });
+
+  it('popstate opens the conversation named by the path', async () => {
+    await mountAt('/ai/?v=list');
+    window.history.pushState(null, '', '/ai/c1');
+    window.dispatchEvent(new PopStateEvent('popstate'));
+    await flush();
+    expect(el.textContent).toContain('返信です');
+    expect(tab('会話').classList.contains('active')).toBe(true);
+  });
+
+  it('a thread deep link applies the model from the URL over the pref', async () => {
+    localStorage.setItem('ai:groq-model:v1', 'openai/gpt-oss-120b');
+    await mountAt('/ai/c1?e=groq&m=openai%2Fgpt-oss-20b');
+    expect(el.textContent).toContain('返信です');
+    expect(localStorage.getItem('ai:groq-model:v1')).toBe('openai/gpt-oss-20b');
+  });
+});

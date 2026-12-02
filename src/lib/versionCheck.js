@@ -69,6 +69,8 @@ export async function detectNewVersion({ doc = document, fetchImpl = fetch } = {
 // キャッシュを確実に避けて、同じパスへ遷移するための URL。
 // クエリに時刻を付けると HTML を取り直すことになり、新しい
 // HTML が指す新しいアセット (ハッシュ付きの名前) が読まれる。
+// パラメータ名は rv: v は画面を表す ?v= (route.js) と衝突する
+// ため使わない。画面の状態はパスとアプリ側の URL 反映で戻る。
 export function buildReloadUrl(loc = window.location, now = Date.now()) {
-  return `${loc.pathname}?v=${now}${loc.hash || ''}`;
+  return `${loc.pathname}?rv=${now}${loc.hash || ''}`;
 }

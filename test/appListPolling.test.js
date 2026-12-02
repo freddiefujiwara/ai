@@ -66,7 +66,7 @@ describe('list background polling and unread flags', () => {
     await flush();
     // The default screen is the translate panel; go to the list via
     // the 一覧 tab (mount fetches once, the tab navigation fetches again).
-    [...el.querySelectorAll('.view-tabs button')].find((b) => b.textContent.includes('一覧')).click();
+    [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('一覧')).click();
     await flush();
 
     // Initial load: thread shown, no unread flag yet.
@@ -97,7 +97,7 @@ describe('list background polling and unread flags', () => {
     expect(listRequests.mock.calls.length).toBe(callsInThread);
 
     // Back to the list (popstate): the unread flag is gone.
-    window.history.pushState(null, '', '/muse/');
+    window.history.pushState(null, '', '/ai/?v=list');
     window.dispatchEvent(new PopStateEvent('popstate'));
     await flush();
     expect(el.querySelector('.req-title')?.textContent).toContain('ポーリング確認用の会話');
@@ -128,7 +128,7 @@ describe('list background polling and unread flags', () => {
     app.mount(el);
     await flush();
     // Go to the list via the 一覧 tab (the default screen is the translate panel).
-    [...el.querySelectorAll('.view-tabs button')].find((b) => b.textContent.includes('一覧')).click();
+    [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('一覧')).click();
     await flush();
 
     // Reader places refresh in the global header's session-note area,
@@ -137,8 +137,8 @@ describe('list background polling and unread flags', () => {
     const refresh = header.querySelector('.session-note .nav-refresh');
     expect(refresh).not.toBeNull();
     expect(refresh.textContent).toContain('更新');
-    expect(el.querySelector('.view-tabs .nav-refresh')).toBeNull();
-    expect(el.querySelector('.view-tabs .unread-pill')).toBeNull();
+    expect(el.querySelector('.nav-tabs .nav-refresh')).toBeNull();
+    expect(el.querySelector('.nav-tabs .unread-pill')).toBeNull();
 
     // Clicking it starts a second fetch right away. While that fetch
     // is in flight the button shows the reader-style busy label and
@@ -167,7 +167,7 @@ describe('list background polling and unread flags', () => {
     app.mount(el);
     await flush();
     // Go to the list via the 一覧 tab (the default screen is the translate panel).
-    [...el.querySelectorAll('.view-tabs button')].find((b) => b.textContent.includes('一覧')).click();
+    [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('一覧')).click();
     await flush();
     expect(listRequests).toHaveBeenCalledTimes(2);
 

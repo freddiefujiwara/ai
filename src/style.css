@@ -85,16 +85,19 @@ body {
   padding: 12px 20px 120px;
 }
 
+/* /ai では画面切替のタブもヘッダーの中に収めるため、共有クロームの
+   grid ではなく flex + 折り返しにする (狭幅では最小の折り返しで
+   1〜2行に収める)。高さは最小値として持ち、中身が増えたら伸びる。 */
 .site-nav {
   position: sticky;
   top: 0;
   z-index: 50;
-  display: grid;
-  grid-template-columns: auto 1fr auto;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 14px;
-  padding: 0 clamp(16px, 4vw, 40px);
-  height: var(--nav-h, 64px);
+  gap: 6px 14px;
+  padding: 6px clamp(16px, 4vw, 40px);
+  min-height: var(--nav-h, 64px);
   background: color-mix(in srgb, var(--bg) 86%, transparent);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
@@ -185,10 +188,9 @@ body {
   }
 
   .site-nav {
-    height: var(--nav-h);
-    grid-template-columns: auto 1fr auto;
-    gap: 8px;
-    padding: 0 10px;
+    min-height: var(--nav-h);
+    gap: 4px 8px;
+    padding: 4px 10px;
   }
 
   .brand {
@@ -378,10 +380,11 @@ button.ghost.active {
 
 .session-note {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   gap: 8px;
   align-items: center;
   justify-content: flex-end;
+  margin-left: auto;
 }
 
 .readonly-note {
@@ -432,37 +435,42 @@ button.ghost.active {
   padding: 12px 20px 40px;
 }
 
-/* 画面切替のタブ (翻訳 / 一覧 / 新しい会話)。見た目は reader の
-   .view-tabs と同一に揃える。 */
-.view-tabs {
-  display: flex;
-  gap: 4px;
-  list-style: none;
-  margin: 0 0 16px;
-  padding: 4px;
+/* 画面切替のタブ (翻訳 / 一覧 / 会話)。ヘッダーの中に収めるため
+   小さめの寸法にし、見た目のトーン (トラック色のピル背景、選択中は
+   surface 背景＋朱文字＋影) は reader のタブと揃える。 */
+.nav-tabs {
+  display: inline-flex;
+  gap: 2px;
+  padding: 3px;
   background: var(--track);
   border-radius: 999px;
 }
 
-.view-tabs button {
-  flex: 1;
+.nav-tabs button {
   border: 0;
   background: none;
   color: var(--muted);
   font: inherit;
-  font-size: 13.5px;
+  font-size: 12.5px;
   font-weight: 700;
-  letter-spacing: 0.05em;
-  padding: 5px 10px;
+  letter-spacing: 0.03em;
+  padding: 5px 11px;
   border-radius: 999px;
   cursor: pointer;
   white-space: nowrap;
 }
 
-.view-tabs button.active {
+.nav-tabs button.active {
   color: var(--link);
   background: var(--surface);
   box-shadow: var(--shadow-sm);
+}
+
+@media (max-width: 720px) {
+  .nav-tabs button {
+    font-size: 12px;
+    padding: 4px 8px;
+  }
 }
 
 /* ヘッダーの「更新」ボタンは reader と同じ控えめな寸法にする。 */
