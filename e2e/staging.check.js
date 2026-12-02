@@ -938,3 +938,85 @@ test("ai staging new version banner appears when deployed bundle differs", async
   await expect(bar).toContainText("新しい版があります");
   await expect(bar.getByRole("button", { name: "更新" })).toBeVisible();
 });
+
+// Groq model select: shown only while the engine is Groq, in both
+// the chat composer area and the translate panel. The chosen model
+// rides along in the ask body, and the choice is remembered on the
+// device (shared between the two screens). Same mocked-session
+// setup as above; all data is dummy data.
+test("ai staging groq model select in chat and translate panel", async ({ page }) => {
+  const sent = [];
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "ai:session:v1:staging",
+      JSON.stringify({ token: "e2e-dummy-session", role: "owner", expiresAt: "2999-01-01T00:00:00.000Z" }),
+    );
+    if (localStorage.getItem("ai:seen:v1:staging") === null) {
+      localStorage.setItem("ai:seen:v1:staging", "{}");
+    }
+  });
+  await page.route(/script\.google\.com\/macros\//, async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    let action = url.searchParams.get("action");
+    let body = null;
+    if (req.method() === "POST") {
+      try {
+        body = JSON.parse(req.postData() || "{}");
+        action = body.action;
+      } catch {
+        // keep the GET-derived action (null for POSTs)
+      }
+    }
+    sent.push({ method: req.method(), action, body });
+    const json = (obj) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(obj) });
+    if (action === "list") return json({ ok: true, requests: [] });
+    if (action === "ask") {
+      return json({ ok: true, id: "gm-1", status: "replied", engine: body.engine || "Muse" });
+    }
+    if (action === "result") {
+      return json({
+        ok: true, id: "gm-1", status: "replied", round: 1, title: "", engine: "groq",
+        created_at: "2026-11-25T01:00:00.000Z", last_activity_at: "2026-11-25T01:05:00.000Z",
+        messages: [
+          { round: 1, direction: "out", text: "送信文", at: "2026-11-25T01:00:00.000Z" },
+          { round: 1, direction: "in", text: "返信文", at: "2026-11-25T01:05:00.000Z" },
+        ],
+      });
+    }
+    return json({ ok: false, error: "unknown action" });
+  });
+
+  const resp = await page.goto("/ai/staging/");
+  expect(resp.status()).toBe(200);
+  await page.getByRole("button", { name: "新しい会話" }).click();
+
+  // Muse (default engine): no model select anywhere.
+  await expect(page.locator("#chat-model-select")).toHaveCount(0);
+  await page.locator(".engine-option", { hasText: "Groq" }).click();
+  const chatSelect = page.locator("#chat-model-select");
+  await expect(chatSelect).toBeVisible();
+  await expect(chatSelect).toHaveValue("openai/gpt-oss-120b");
+  await chatSelect.selectOption("openai/gpt-oss-20b");
+
+  await page.locator(".composer textarea").fill("モデル選択の確認です");
+  await page.locator(".composer .primary-btn").click();
+  await expect(page.locator(".bubble.in")).toContainText("返信文");
+  const chatAsk = sent.find((s) => s.action === "ask");
+  expect(chatAsk.body.engine).toBe("groq");
+  expect(chatAsk.body.model).toBe("openai/gpt-oss-20b");
+
+  // The translate panel shares the remembered choice.
+  await page.goto("/ai/staging/");
+  await page.getByRole("button", { name: "翻訳", exact: true }).click();
+  const translateSelect = page.locator("#translate-model-select");
+  await expect(translateSelect).toBeVisible();
+  await expect(translateSelect).toHaveValue("openai/gpt-oss-20b");
+  await page.locator(".translate-input").fill("翻訳でもモデルを引き継ぎます");
+  await page.getByRole("button", { name: "翻訳する" }).click();
+  await expect(page.locator(".translate-output")).toContainText("返信文");
+  const translateAsk = sent.filter((s) => s.action === "ask").at(-1);
+  expect(translateAsk.body.engine).toBe("groq");
+  expect(translateAsk.body.model).toBe("openai/gpt-oss-20b");
+});

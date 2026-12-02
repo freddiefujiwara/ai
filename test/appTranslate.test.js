@@ -232,4 +232,43 @@ describe('translate requests in the chat history', () => {
     expect(out.textContent).not.toContain('訳文のみ');
     expect(el.querySelector('.thread-title')?.textContent).toContain(original);
   });
+
+  it('shows a model select while the engine is groq and sends the chosen model', async () => {
+    ask.mockImplementation(async () => ({ ok: true, id: 't9', status: 'replied', engine: 'groq' }));
+    result.mockImplementation(async () => ({
+      ok: true, id: 't9', status: 'replied', round: 1, title: '',
+      messages: [
+        { round: 1, direction: 'out', text: 'x', at: '2026-11-25T01:00:00.000Z' },
+        { round: 1, direction: 'in', text: 'Translated.', at: '2026-11-25T01:00:05.000Z' },
+      ],
+    }));
+    await mountAndOpenPanel();
+
+    // The panel defaults to Groq, so the model select is visible.
+    const select = el.querySelector('#translate-model-select');
+    expect(select).not.toBeNull();
+    expect(select.value).toBe('openai/gpt-oss-120b');
+
+    // Switching the engine to Muse hides it.
+    const claudeOption = [...el.querySelectorAll('.engine-option')]
+      .find((b) => b.textContent.includes('Muse'));
+    claudeOption.click();
+    await flush();
+    expect(el.querySelector('#translate-model-select')).toBeNull();
+    const groqOption = [...el.querySelectorAll('.engine-option')]
+      .find((b) => b.textContent.includes('Groq'));
+    groqOption.click();
+    await flush();
+
+    setSelect('#translate-model-select', 'openai/gpt-oss-20b');
+    setInput('モデル選択の確認です');
+    await flush();
+    el.querySelector('.translate-actions .primary-btn').click();
+    await flush();
+
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0][2]).toBe('groq');
+    expect(ask.mock.calls[0][3]).toEqual({ model: 'openai/gpt-oss-20b' });
+    expect(localStorage.getItem('ai:groq-model:v1')).toBe('openai/gpt-oss-20b');
+  });
 });

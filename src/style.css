@@ -791,6 +791,30 @@ button.ghost.active {
   margin: 0 0 6px;
 }
 
+.model-select-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 10px;
+}
+
+.model-select-label {
+  color: var(--muted);
+  font-size: 0.85rem;
+  flex: none;
+}
+
+.model-select {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 8px;
+}
+
 .translate-select {
   flex: 1;
   min-width: 0;

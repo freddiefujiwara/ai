@@ -5,6 +5,7 @@ import { loadSession, saveSession, clearSession } from './lib/session.js';
 import { exchangeSession, ask, answer, result, listRequests, rename, deleteRequest } from './lib/api.js';
 import { normalizeRequests, mergeMessages, threadTitle, statusLabel, shouldPoll, formatDateTime, displayTitle, normalizeEngine, engineLabel } from './lib/chat.js';
 import { loadEnginePref, saveEnginePref } from './lib/engine.js';
+import { GROQ_MODELS, loadGroqModelPref, saveGroqModelPref } from './lib/model.js';
 import { threadIdFromPath, threadPath, listPath } from './lib/route.js';
 import { loadSeen, saveSeen, seedSeen, markSeen, pruneSeen, unreadIds } from './lib/seen.js';
 import { renderMarkdown } from './lib/markdown.js';
@@ -41,6 +42,11 @@ const currentEngine = ref('Muse');
 const newEngine = ref('Muse');
 try { newEngine.value = loadEnginePref(); } catch { /* 既定の Muse */ }
 const effectiveEngine = computed(() => (currentId.value ? currentEngine.value : newEngine.value));
+// Groq のモデル選択。チャットと翻訳パネルで共有し、エンジンの
+// 好みと同じく端末に覚える (送信時に保存)。サーバー側の許可
+// リスト外は送っても既定に倒れる。
+const groqModel = ref('openai/gpt-oss-120b');
+try { groqModel.value = loadGroqModelPref(); } catch { /* 既定のモデル */ }
 const composerPlaceholder = computed(() =>
   effectiveEngine.value === 'groq' ? 'Groqへの質問を書く（即時応答）' : 'Claudeへの依頼を書く');
 // 翻訳パネル (DeepL 式の専用画面)。原文・訳先・訳文と実行状態を
@@ -563,7 +569,11 @@ async function runTranslate() {
       source: translateSource.value,
       target: translateTarget.value,
     });
-    const data = await ask(session.value.token, prompt, translateEngine.value);
+    const data = await ask(
+      session.value.token, prompt, translateEngine.value,
+      translateEngine.value === 'groq' ? { model: groqModel.value } : undefined,
+    );
+    if (translateEngine.value === 'groq') saveGroqModelPref(groqModel.value);
     translateId = data.id;
   } catch (e) {
     if (!handleAuthFailure(e)) translateStatus.value = 'error';
@@ -584,15 +594,23 @@ async function send() {
   threadError.value = '';
   try {
     if (!currentId.value) {
-      const data = await ask(session.value.token, text, newEngine.value);
+      const data = await ask(
+        session.value.token, text, newEngine.value,
+        newEngine.value === 'groq' ? { model: groqModel.value } : undefined,
+      );
       currentId.value = data.id;
       currentStatus.value = data.status;
       currentEngine.value = normalizeEngine(data.engine || newEngine.value);
       saveEnginePref(newEngine.value);
+      if (newEngine.value === 'groq') saveGroqModelPref(groqModel.value);
       // 新しい会話はIDが発行された時点で、その会話のURLにする。
       pushThreadUrl(data.id);
     } else {
-      const data = await answer(session.value.token, currentId.value, text);
+      const data = await answer(
+        session.value.token, currentId.value, text,
+        currentEngine.value === 'groq' ? { model: groqModel.value } : undefined,
+      );
+      if (currentEngine.value === 'groq') saveGroqModelPref(groqModel.value);
       currentStatus.value = data.status;
     }
     draft.value = '';
@@ -827,6 +845,12 @@ onBeforeUnmount(() => {
           @click="translateEngine = 'groq'"
         >Groq<span class="engine-note">即時応答</span></button>
       </div>
+      <div v-if="translateEngine === 'groq'" class="model-select-row">
+        <label class="model-select-label" for="translate-model-select">モデル</label>
+        <select id="translate-model-select" v-model="groqModel" class="model-select" aria-label="Groqのモデル">
+          <option v-for="m in GROQ_MODELS" :key="m.value" :value="m.value">{{ m.label }}</option>
+        </select>
+      </div>
       <div class="translate-langbar">
         <select v-model="translateSource" class="translate-select translate-source-select" aria-label="原文の言語">
           <option :value="TRANSLATE_SOURCE_AUTO">言語を検出する</option>
@@ -936,6 +960,12 @@ onBeforeUnmount(() => {
           :aria-pressed="newEngine === 'groq'"
           @click="newEngine = 'groq'"
         >Groq<span class="engine-note">即時応答</span></button>
+      </div>
+      <div v-if="effectiveEngine === 'groq'" class="model-select-row">
+        <label class="model-select-label" for="chat-model-select">モデル</label>
+        <select id="chat-model-select" v-model="groqModel" class="model-select" aria-label="Groqのモデル">
+          <option v-for="m in GROQ_MODELS" :key="m.value" :value="m.value">{{ m.label }}</option>
+        </select>
       </div>
       <form class="composer" @submit.prevent="send">
         <textarea v-model="draft" rows="3" :placeholder="composerPlaceholder" :disabled="sending || threadLoading"></textarea>
