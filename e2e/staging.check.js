@@ -428,19 +428,19 @@ test("ai staging per-thread URLs: open, reload, back and deep link", async ({ pa
     .locator(".request-row")
     .click();
   await expect(page.getByText("route-1 への返信です")).toBeVisible();
-  // The thread URL is the path plus the engine selection (?e=).
-  await expect(page).toHaveURL(/\/ai\/staging\/route-1\?e=claude$/);
+  // The thread URL is the path plus the engine segment.
+  await expect(page).toHaveURL(/\/ai\/staging\/route-1\/claude$/);
 
   // Reload: the same conversation reopens directly from the URL.
   await page.reload();
   await expect(page.getByText("route-1 への返信です")).toBeVisible();
   await expect(page.locator(".thread-title")).toHaveText("ルート確認用の会話1");
-  await expect(page).toHaveURL(/\/ai\/staging\/route-1\?e=claude$/);
+  await expect(page).toHaveURL(/\/ai\/staging\/route-1\/claude$/);
 
-  // Browser back: returns to the list entry (?v=list) and popstate
+  // Browser back: returns to the list path and popstate
   // restores the list view.
   await page.goBack();
-  await expect(page).toHaveURL(/[?&]v=list/);
+  await expect(page).toHaveURL(/\/ai\/staging\/list$/);
   await expect(page.locator(".req-title", { hasText: "ルート確認用の会話2" })).toBeVisible();
 
   // Deep link: visiting a thread URL directly opens that thread.
@@ -1051,7 +1051,7 @@ test("ai staging groq model select in chat and translate panel", async ({ page }
 // the screen; the active tab follows the screen (an open
 // conversation activates 会話), the header logo returns to the
 // 翻訳 tab, and the view + selections are carried by the URL
-// (?v= / ?e= / ?m= / ?from= / ?to=, conversations by path).
+// path (/translate/<from>-<to>/…, /list, /new/…, /<id>/…).
 // Checked at phone width, where the header must not overflow
 // horizontally. Same mocked-session setup as above; all data is
 // dummy data.
@@ -1121,10 +1121,7 @@ test("ai staging header tabs switch screens, drive the URL and fit at phone widt
   await expect(tabTranslate).toHaveClass(/active/);
   await expect(tabTranslate).toHaveAttribute("aria-selected", "true");
   await expect(page.locator(".translate-input")).toBeVisible();
-  await expect(page).toHaveURL(/[?&]v=translate/);
-  await expect(page).toHaveURL(/[?&]e=groq/);
-  await expect(page).toHaveURL(/[?&]from=auto/);
-  await expect(page).toHaveURL(/[?&]to=en/);
+  await expect(page).toHaveURL(/\/ai\/staging\/translate\/auto-en\/groq\/120b$/);
   const overflow = await page.evaluate(() => ({
     innerWidth: window.innerWidth,
     scrollWidth: document.documentElement.scrollWidth,
@@ -1138,14 +1135,14 @@ test("ai staging header tabs switch screens, drive the URL and fit at phone widt
   await tabList.click();
   await expect(page.locator(".req-title", { hasText: "タブ確認用の会話" })).toBeVisible();
   await expect(tabList).toHaveClass(/active/);
-  await expect(page).toHaveURL(/[?&]v=list/);
+  await expect(page).toHaveURL(/\/ai\/staging\/list$/);
 
   // 会話 tab: the new-conversation composer, tab active, URL follows.
   await tabNew.click();
   await expect(page.locator(".thread-title")).toHaveText("新しい会話");
   await expect(page.locator(".composer textarea")).toBeVisible();
   await expect(tabNew).toHaveClass(/active/);
-  await expect(page).toHaveURL(/[?&]v=new/);
+  await expect(page).toHaveURL(/\/ai\/staging\/new\/claude$/);
 
   // Opening a conversation from the list activates 会話, and the
   // conversation gets its own URL (path carries the id).
@@ -1160,7 +1157,7 @@ test("ai staging header tabs switch screens, drive the URL and fit at phone widt
   await page.goBack();
   await expect(page.locator(".req-title", { hasText: "タブ確認用の会話" })).toBeVisible();
   await expect(tabList).toHaveClass(/active/);
-  await expect(page).toHaveURL(/[?&]v=list/);
+  await expect(page).toHaveURL(/\/ai\/staging\/list$/);
 
   // The header logo returns to the top = the 翻訳 tab.
   await page.locator(".brand").click();
@@ -1169,4 +1166,14 @@ test("ai staging header tabs switch screens, drive the URL and fit at phone widt
 
   // Header wording follows reader: the quiet button is ログアウト.
   await expect(page.locator(".site-nav .nav-logout")).toHaveText("ログアウト");
+
+  // Deep link with a multi-segment path: arrives through the
+  // spa-github-pages 404 restore and opens the translate screen
+  // with the selections named by the path.
+  await page.goto("/ai/staging/translate/ja-zh/claude");
+  await expect(page.locator(".translate-input")).toBeVisible();
+  await expect(page.locator(".translate-source-select")).toHaveValue("ja");
+  await expect(page.locator(".translate-target-select")).toHaveValue("zh");
+  await expect(page.locator(".engine-option", { hasText: "Muse" })).toHaveClass(/active/);
+  await expect(page).toHaveURL(/\/ai\/staging\/translate\/ja-zh\/claude$/);
 });

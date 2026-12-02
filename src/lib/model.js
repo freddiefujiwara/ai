@@ -12,6 +12,25 @@ export const GROQ_MODELS = [
 export const DEFAULT_GROQ_MODEL = 'openai/gpt-oss-120b';
 export const GROQ_MODEL_PREF_KEY = 'ai:groq-model:v1';
 
+// URL のパスで使う短縮キーとの対応 (route.js が使う)。モデルIDは
+// スラッシュを含みパスにそのまま置けないため、短いキーで表す。
+// 未知のキーは null (呼び出し側が既定に倒す)。
+export const GROQ_MODEL_KEYS = [
+  { key: '120b', value: 'openai/gpt-oss-120b' },
+  { key: '20b', value: 'openai/gpt-oss-20b' },
+  { key: 'qwen', value: 'qwen/qwen3.8-27b' },
+];
+
+export function groqModelToKey(value) {
+  const hit = GROQ_MODEL_KEYS.find((k) => k.value === normalizeGroqModel(value));
+  return hit ? hit.key : '120b';
+}
+
+export function groqModelFromKey(key) {
+  const hit = GROQ_MODEL_KEYS.find((k) => k.key === key);
+  return hit ? hit.value : null;
+}
+
 export function normalizeGroqModel(value) {
   return GROQ_MODELS.some((m) => m.value === value) ? value : DEFAULT_GROQ_MODEL;
 }

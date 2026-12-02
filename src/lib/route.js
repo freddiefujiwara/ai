@@ -1,28 +1,37 @@
-// URL ⇄ 画面・選択状態 の純粋関数。スレッド毎URL ( /ai/<id> ) と、
-// 画面・選択状態のクエリ化のため。
+// URL ⇄ 画面・選択状態 の純粋関数。画面と選択状態は可能な限り
+// パス ( / 区切り) で表す。
 //
 // パスの土台 (base) は Vite の import.meta.env.BASE_URL で、本番は
 // "/ai/"、ステージングは "/ai/staging/"。ここでは引数で受け取り、
 // DOM や History には触らない (App.vue 側が読み書きを担う)。
 //
+// パスの割り当て (base 配下):
+//   translate/<from>-<to>[/<engine>[/<modelKey>]]
+//         翻訳画面。from は原文言語 (auto | ja | en | zh)、to は
+//         訳先言語 (ja | en | zh)。言語対を省いた translate だけ
+//         でもよい (その場合は既定に倒す)。
+//   list  一覧画面。
+//   new[/<engine>[/<modelKey>]]
+//         新しい会話。例: new/groq/20b、new/claude。
+//   <会話ID>[/<engine>[/<modelKey>]]
+//         会話 (従来の深リンク /ai/<id> を維持。RSS やメール内の
+//         既存リンクを壊さない)。
+//   (空)  翻訳画面の既定状態として扱う。
+//
+// <engine> は claude | groq、<modelKey> は Groq モデルの短縮キー
+// (model.js の groqModelToKey / groqModelFromKey)。モデルは
+// エンジンが groq のときだけ付く。
+//
 // 深リンクの受け口は既設の spa-github-pages 方式: 存在しないパスは
 // public/404.html が "/ai/?/<パス>" へ畳み、index.html 冒頭の
 // スクリプトが元のパスへ復元する。アプリが起動した時点で
-// location.pathname は "/ai/<id>" の形に戻っている前提でよい
-// (元のクエリも "?<パス>?<元のクエリ>" の形で復元される)。
+// location.pathname は元のパスに戻っている前提でよい。
 //
-// クエリの割り当て:
-//   v     画面: translate (翻訳) | list (一覧) | new (新しい会話)。
-//         会話を開いているときはパスが画面を表すので付けない。
-//         パラメータ無しの /ai/ は翻訳画面として扱う。
-//   e     エンジン: claude | groq (コード内は 'Muse' / 'groq')。
-//         新規会話・会話・翻訳の各画面で、その画面のエンジンを指す。
-//   m     Groq のモデルID (例 openai/gpt-oss-20b)。エンジンが
-//         Groq のときだけ付く。URL が端末の好みより優先される。
-//   from  翻訳の原文言語: auto | ja | en | zh (翻訳画面だけ)
-//   to    翻訳の訳先言語: ja | en | zh (翻訳画面だけ)
+// 互換: PR #21 のクエリ形式 (?v= / ?e= / ?m= / ?from= / ?to=) は
+// parseRouteQuery で読み取り専用に残す。App.vue 側がパスで画面が
+// 決まらない場合にクエリを拾い、直後にパス形式へ置き換える。
 
-import { GROQ_MODELS, normalizeGroqModel } from './model.js';
+import { GROQ_MODELS, groqModelToKey, groqModelFromKey } from './model.js';
 import { TRANSLATE_LANGS, TRANSLATE_SOURCE_AUTO } from './translate.js';
 
 // 会話IDとして許す1セグメント。ai-gas のIDはUUIDだが、形式には
@@ -30,8 +39,11 @@ import { TRANSLATE_LANGS, TRANSLATE_SOURCE_AUTO } from './translate.js';
 // ダミーIDでもそのまま動くように)。
 const ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
+// 画面を表す予約語。これらは会話IDとしては扱わない。
+const RESERVED_SEGMENTS = ['translate', 'list', 'new'];
+
 export function isThreadId(id) {
-  return typeof id === 'string' && ID_PATTERN.test(id);
+  return typeof id === 'string' && ID_PATTERN.test(id) && !RESERVED_SEGMENTS.includes(id);
 }
 
 // base を "/ai/" の形 (先頭・末尾ともスラッシュ) へそろえる。
@@ -47,33 +59,19 @@ export function listPath(base) {
   return normalizeBase(base);
 }
 
-// 会話のパス。不正なIDなら一覧のパスを返す。
+// 会話のパス (エンジン状態なし)。不正なIDなら一覧のパスを返す。
 export function threadPath(id, base) {
   const b = normalizeBase(base);
   return isThreadId(id) ? `${b}${id}` : b;
 }
 
-// パスから会話IDを取り出す。base 配下の1セグメントだけが対象で、
-// 一覧 (base そのもの)・複数セグメント・使えない文字を含むパスは
-// 「IDなし」として null を返す。
+// パスから会話IDを取り出す。会話ルートの先頭セグメントだけが
+// 対象で、それ以外 (各画面・複数セグメントの不正な形) は null。
 export function threadIdFromPath(pathname, base) {
-  if (typeof pathname !== 'string') return null;
-  const b = normalizeBase(base);
-  if (!pathname.startsWith(b)) return null;
-  let rest = pathname.slice(b.length);
-  if (rest.endsWith('/')) rest = rest.slice(0, -1);
-  if (!rest || rest.includes('/')) return null;
-  return isThreadId(rest) ? rest : null;
+  return parseRoutePath(pathname, base).threadId;
 }
 
-// ---- クエリ (画面・選択状態) ----
-
-// ?v= で表す画面。会話 (パスが表す) はここには無い。
-export const ROUTE_VIEWS = ['translate', 'list', 'new'];
-
-export function parseViewParam(value) {
-  return ROUTE_VIEWS.includes(value) ? value : null;
-}
+// ---- 選択状態の表記変換 ----
 
 // エンジンの表記変換。コード内は 'Muse' / 'groq'、URL では
 // 小文字の 'claude' / 'groq' にそろえる。
@@ -87,8 +85,8 @@ export function parseEngineParam(value) {
   return null;
 }
 
-// Groq モデルの URL 値。許可リスト外は null (呼び出し側が端末の
-// 好み・既定値で補う)。
+// Groq モデルの URL 値 (旧クエリ形式 ?m= 用)。許可リスト外は null
+// (呼び出し側が端末の好み・既定値で補う)。
 export function parseModelParam(value) {
   return GROQ_MODELS.some((m) => m.value === value) ? value : null;
 }
@@ -104,9 +102,112 @@ export function parseToParam(value) {
   return TRANSLATE_LANGS.some((l) => l.value === value) ? value : null;
 }
 
+// ---- パス形式 ----
+
+// ?v= で表していた画面。会話 (パスが表す) はここには無い。
+export const ROUTE_VIEWS = ['translate', 'list', 'new'];
+
+export function parseViewParam(value) {
+  return ROUTE_VIEWS.includes(value) ? value : null;
+}
+
+const EMPTY_ROUTE = Object.freeze({
+  view: null, threadId: null, engine: null, model: null, from: null, to: null,
+});
+
+// エンジン部のセグメント列 ([claude] / [groq] / [groq, modelKey])
+// を読み取る。空なら「指定なし」、形が合わなければ null (不正)。
+function parseEngineSegments(segs) {
+  if (segs.length === 0) return { engine: null, model: null };
+  const engine = parseEngineParam(segs[0]);
+  if (!engine) return null;
+  if (engine === 'Muse') {
+    return segs.length === 1 ? { engine, model: null } : null;
+  }
+  if (segs.length === 1) return { engine, model: null };
+  if (segs.length === 2) return { engine, model: groqModelFromKey(segs[1]) };
+  return null;
+}
+
+// パス (location.pathname) から画面と選択状態を読み取る。無い・
+// 読めない項目は null で返し、既定値への倒し方は呼び出し側
+// (画面ごとの既定・端末の好み) に任せる。
+export function parseRoutePath(pathname, base) {
+  if (typeof pathname !== 'string') return { ...EMPTY_ROUTE };
+  const b = normalizeBase(base);
+  if (!pathname.startsWith(b)) return { ...EMPTY_ROUTE };
+  let rest = pathname.slice(b.length);
+  if (rest.endsWith('/')) rest = rest.slice(0, -1);
+  if (!rest) return { ...EMPTY_ROUTE };
+  const segs = rest.split('/');
+  const head = segs[0];
+  const tail = segs.slice(1);
+
+  if (head === 'list') {
+    return tail.length === 0 ? { ...EMPTY_ROUTE, view: 'list' } : { ...EMPTY_ROUTE };
+  }
+  if (head === 'new') {
+    const eng = parseEngineSegments(tail);
+    return eng ? { ...EMPTY_ROUTE, view: 'new', ...eng } : { ...EMPTY_ROUTE };
+  }
+  if (head === 'translate') {
+    let from = null;
+    let to = null;
+    let restSegs = tail;
+    if (tail.length > 0 && tail[0].includes('-')) {
+      const [f, t] = tail[0].split('-');
+      from = parseFromParam(f);
+      to = parseToParam(t);
+      if (!from || !to) {
+        from = null;
+        to = null;
+      }
+      restSegs = tail.slice(1);
+    }
+    const eng = parseEngineSegments(restSegs);
+    return eng ? { ...EMPTY_ROUTE, view: 'translate', from, to, ...eng } : { ...EMPTY_ROUTE };
+  }
+  if (isThreadId(head)) {
+    const eng = parseEngineSegments(tail);
+    return eng ? { ...EMPTY_ROUTE, threadId: head, ...eng } : { ...EMPTY_ROUTE };
+  }
+  return { ...EMPTY_ROUTE };
+}
+
+// エンジン部のセグメント列を組み立てる。モデルは Groq のとき
+// だけ短縮キーで付ける。
+function engineSegments(engine, model) {
+  const e = engineToParam(engine);
+  return e === 'groq' ? ['groq', groqModelToKey(model)] : ['claude'];
+}
+
+// 現在の画面・選択状態から URL (パス) を組み立てる。値が無い・
+// 読めない選択は既定値に倒す。
+export function buildRouteUrl({
+  base,
+  threadId = null,
+  view = null,
+  engine = null,
+  model = null,
+  from = null,
+  to = null,
+} = {}) {
+  const b = normalizeBase(base);
+  if (threadId) {
+    return `${threadPath(threadId, base)}${engineSegments(engine, model).map((s) => `/${s}`).join('')}`;
+  }
+  const v = ROUTE_VIEWS.includes(view) ? view : 'translate';
+  if (v === 'list') return `${b}list`;
+  if (v === 'new') return `${b}new/${engineSegments(engine, model).join('/')}`;
+  const pair = `${parseFromParam(from) || TRANSLATE_SOURCE_AUTO}-${parseToParam(to) || 'en'}`;
+  return `${b}translate/${pair}/${engineSegments(engine, model).join('/')}`;
+}
+
+// ---- 旧クエリ形式 (PR #21、読み取り専用の互換) ----
+
 // クエリ (location.search の文字列か URLSearchParams) から画面と
-// 選択状態を読み取る。無い・読めない項目は null で返し、既定値への
-// 倒し方は呼び出し側 (画面ごとの既定・端末の好み) に任せる。
+// 選択状態を読み取る。パス形式への移行用で、新規にクエリ形式の
+// URL を作ることはしない。
 export function parseRouteQuery(search) {
   let params;
   try {
@@ -121,38 +222,4 @@ export function parseRouteQuery(search) {
     from: parseFromParam(params.get('from')),
     to: parseToParam(params.get('to')),
   };
-}
-
-// 現在の画面・選択状態から URL (パス + クエリ) を組み立てる。
-// 会話 (threadId あり) はパスが画面を表すので v は付けない。
-// エンジンは対象画面 (翻訳・新規会話・会話) では常に付け、
-// モデルはエンジンが Groq のときだけ付ける。from / to は
-// 翻訳画面だけ。値が無い・読めない選択は既定値に倒す。
-export function buildRouteUrl({
-  base,
-  threadId = null,
-  view = null,
-  engine = null,
-  model = null,
-  from = null,
-  to = null,
-} = {}) {
-  const params = new URLSearchParams();
-  const putEngine = () => {
-    const e = engineToParam(engine);
-    params.set('e', e);
-    if (e === 'groq') params.set('m', normalizeGroqModel(model));
-  };
-  if (threadId) {
-    putEngine();
-    return `${threadPath(threadId, base)}?${params.toString()}`;
-  }
-  const v = ROUTE_VIEWS.includes(view) ? view : 'translate';
-  params.set('v', v);
-  if (v === 'translate' || v === 'new') putEngine();
-  if (v === 'translate') {
-    params.set('from', parseFromParam(from) || TRANSLATE_SOURCE_AUTO);
-    params.set('to', parseToParam(to) || 'en');
-  }
-  return `${listPath(base)}?${params.toString()}`;
 }

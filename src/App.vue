@@ -6,7 +6,7 @@ import { exchangeSession, ask, answer, result, listRequests, rename, deleteReque
 import { normalizeRequests, mergeMessages, threadTitle, statusLabel, shouldPoll, formatDateTime, displayTitle, normalizeEngine, engineLabel } from './lib/chat.js';
 import { loadEnginePref, saveEnginePref } from './lib/engine.js';
 import { GROQ_MODELS, loadGroqModelPref, saveGroqModelPref } from './lib/model.js';
-import { threadIdFromPath, listPath, parseRouteQuery, buildRouteUrl } from './lib/route.js';
+import { threadIdFromPath, listPath, parseRoutePath, parseRouteQuery, buildRouteUrl } from './lib/route.js';
 import { loadSeen, saveSeen, seedSeen, markSeen, pruneSeen, unreadIds } from './lib/seen.js';
 import { renderMarkdown } from './lib/markdown.js';
 import { buildReloadUrl, detectNewVersion } from './lib/versionCheck.js';
@@ -107,20 +107,47 @@ const seenMap = ref(null);
 const unreadIdSet = computed(() => new Set(unreadIds(requests.value, seenMap.value || {})));
 const unreadCount = computed(() => unreadIdSet.value.size);
 // 起動時のURLに会話IDがあり、まだログインしていない場合に保持し、
-// ログイン完了後にその会話を開くための置き場。クエリの画面・選択
+// ログイン完了後にその会話を開くための置き場。URLの画面・選択
 // 状態も同じく保持し、ログイン完了後に反映する。
 let pendingThreadId = null;
 let pendingRoute = null;
 
 // ---- URL (History API) ----
-// 画面と選択状態はすべて URL で表す (route.js が読み書きの規則)。
-// 会話はパス (/ai/<id>)、画面は ?v=、エンジンは ?e=、Groq の
-// モデルは ?m=、翻訳の言語は ?from= / ?to=。画面遷移と会話の
-// 開閉は履歴に積み (push)、選択だけの変更はその場で置き換える
+// 画面と選択状態はすべて URL のパスで表す (route.js が読み書き
+// の規則)。翻訳は /ai/translate/<from>-<to>[/<engine>[/<key>]]、
+// 一覧は /ai/list、新しい会話は /ai/new[/<engine>[/<key>]]、
+// 会話は /ai/<id>[/<engine>[/<key>]]。画面遷移と会話の開閉は
+// 履歴に積み (push)、選択だけの変更はその場で置き換える
 // (replace。履歴を汚さない)。
 // 現在のURLが指す会話ID (一覧なら null)。
 function routeThreadId() {
   return threadIdFromPath(window.location.pathname, BASE_URL);
+}
+
+// 現在の URL (パス + 旧クエリ互換) が指す画面・選択状態を読む。
+// パスで画面が決まる場合はパスを正とする。パスが土台だけ (画面
+// を表さない) 場合は、PR #21 のクエリ形式 (?v= 等) を拾い、
+// 直後の syncUrl がパス形式へ置き換える。内部用の ?rv= (新版
+// 通知のリロード) も、ここでは無視され syncUrl で取り除かれる。
+function readRoute() {
+  const path = parseRoutePath(window.location.pathname, BASE_URL);
+  const query = parseRouteQuery(window.location.search);
+  if (path.threadId) {
+    return {
+      ...path,
+      engine: path.engine || query.engine,
+      model: path.model || query.model,
+    };
+  }
+  if (path.view) return path;
+  return {
+    ...path,
+    view: query.view,
+    engine: query.engine,
+    model: query.model,
+    from: query.from,
+    to: query.to,
+  };
 }
 
 // 現在の画面・選択状態が指す URL。
@@ -253,7 +280,7 @@ async function onCredential(response) {
     // 深リンクで来てログインした場合は、その会話を直接開く。
     // それ以外は、保持していた URL の画面・選択状態を反映する。
     const id = pendingThreadId || routeThreadId();
-    const route = pendingRoute || parseRouteQuery(window.location.search);
+    const route = pendingRoute || readRoute();
     pendingThreadId = null;
     pendingRoute = null;
     if (id) {
@@ -572,7 +599,7 @@ function goHome() {
 // 現在の状態で URL を正規化する (replace)。
 async function onPopState() {
   if (!session.value) return;
-  const route = parseRouteQuery(window.location.search);
+  const route = readRoute();
   const id = routeThreadId();
   if (id) {
     if (route.model) groqModel.value = route.model;
@@ -845,7 +872,7 @@ onMounted(async () => {
   window.addEventListener('popstate', onPopState);
   document.addEventListener('visibilitychange', onVisibilityChange);
   const initialId = routeThreadId();
-  const initialRoute = parseRouteQuery(window.location.search);
+  const initialRoute = readRoute();
   const saved = loadSession();
   if (saved) {
     session.value = saved;

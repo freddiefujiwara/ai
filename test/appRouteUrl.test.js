@@ -64,10 +64,6 @@ async function mountAt(url) {
   await flush();
 }
 
-function query() {
-  return new URLSearchParams(window.location.search);
-}
-
 function tab(label) {
   return [...el.querySelectorAll('.site-nav .nav-tabs button')]
     .find((b) => b.textContent.trim() === label);
@@ -79,40 +75,39 @@ function setSelect(selector, value) {
   sel.dispatchEvent(new Event('change'));
 }
 
-describe('URL carries the view and the selections', () => {
-  it('reflects the default state into the URL on load (replace, no new history entry)', async () => {
+describe('URL carries the view and the selections as a path', () => {
+  it('reflects the default state into the path on load (replace, no new history entry)', async () => {
     const before = window.history.length;
     await mountAt('/ai/');
-    // Bare /ai/ is the translate screen; the state is written back.
+    // Bare /ai/ is the translate screen; the state is written back
+    // as a path (defaults: groq + 120b, auto -> en).
     expect(el.querySelector('.translate-input')).not.toBeNull();
-    expect(window.location.pathname).toBe('/ai/');
-    expect(query().get('v')).toBe('translate');
-    expect(query().get('e')).toBe('groq');
-    expect(query().get('from')).toBe('auto');
-    expect(query().get('to')).toBe('en');
+    expect(window.location.pathname).toBe('/ai/translate/auto-en/groq/120b');
+    expect(window.location.search).toBe('');
     expect(window.history.length).toBe(before + 1); // only mountAt's pushState
   });
 
-  it('opens the list directly from ?v=list', async () => {
-    await mountAt('/ai/?v=list');
+  it('opens the list directly from /ai/list', async () => {
+    await mountAt('/ai/list');
     expect(el.querySelector('.req-title')?.textContent).toContain('URL確認用の会話');
     expect(tab('一覧').classList.contains('active')).toBe(true);
+    expect(window.location.pathname).toBe('/ai/list');
   });
 
-  it('restores the translate selections from the URL', async () => {
-    await mountAt('/ai/?v=translate&e=claude&from=ja&to=zh');
+  it('restores the translate selections from the path', async () => {
+    await mountAt('/ai/translate/ja-zh/claude');
     const muse = [...el.querySelectorAll('.engine-option')]
       .find((b) => b.textContent.includes('Muse'));
     expect(muse.classList.contains('active')).toBe(true);
     expect(el.querySelector('.translate-source-select').value).toBe('ja');
     expect(el.querySelector('.translate-target-select').value).toBe('zh');
-    // The URL wins over the model pref: no m means the pref stands,
-    // and the engine is Muse so no model select is shown.
+    // The URL wins over the model pref: no model key means the pref
+    // stands, and the engine is Muse so no model select is shown.
     expect(el.querySelector('#translate-model-select')).toBeNull();
   });
 
-  it('restores the new-conversation engine and model from the URL and syncs the pref', async () => {
-    await mountAt('/ai/?v=new&e=groq&m=openai/gpt-oss-20b');
+  it('restores the new-conversation engine and model from the path and syncs the pref', async () => {
+    await mountAt('/ai/new/groq/20b');
     expect(el.querySelector('.thread-title')?.textContent).toContain('新しい会話');
     const groq = [...el.querySelectorAll('.engine-option')]
       .find((b) => b.textContent.includes('Groq'));
@@ -122,34 +117,33 @@ describe('URL carries the view and the selections', () => {
     expect(tab('会話').classList.contains('active')).toBe(true);
   });
 
-  it('selection changes replace the URL (no history growth) and sync the model pref', async () => {
-    await mountAt('/ai/?v=new&e=groq');
+  it('selection changes replace the path (no history growth) and sync the model pref', async () => {
+    await mountAt('/ai/new/groq/120b');
     const before = window.history.length;
     setSelect('#chat-model-select', 'qwen/qwen3.8-27b');
     await flush();
-    expect(query().get('m')).toBe('qwen/qwen3.8-27b');
+    expect(window.location.pathname).toBe('/ai/new/groq/qwen');
     expect(localStorage.getItem('ai:groq-model:v1')).toBe('qwen/qwen3.8-27b');
     expect(window.history.length).toBe(before);
 
-    // Switching the engine to Muse drops the model from the URL.
+    // Switching the engine to Muse drops the model from the path.
     const claudeBtn = [...el.querySelectorAll('.engine-option')]
       .find((b) => b.textContent.includes('Muse'));
     claudeBtn.click();
     await flush();
-    expect(query().get('e')).toBe('claude');
-    expect(query().get('m')).toBeNull();
+    expect(window.location.pathname).toBe('/ai/new/claude');
     expect(window.history.length).toBe(before);
   });
 
-  it('translate language changes replace the URL', async () => {
+  it('translate language changes replace the path', async () => {
     await mountAt('/ai/');
     const before = window.history.length;
     setSelect('.translate-target-select', 'ja');
     await flush();
-    expect(query().get('to')).toBe('ja');
+    expect(window.location.pathname).toBe('/ai/translate/auto-ja/groq/120b');
     setSelect('.translate-source-select', 'zh');
     await flush();
-    expect(query().get('from')).toBe('zh');
+    expect(window.location.pathname).toBe('/ai/translate/zh-ja/groq/120b');
     expect(window.history.length).toBe(before);
   });
 
@@ -159,23 +153,22 @@ describe('URL carries the view and the selections', () => {
     tab('一覧').click();
     await flush();
     expect(window.history.length).toBe(before + 1);
-    expect(query().get('v')).toBe('list');
+    expect(window.location.pathname).toBe('/ai/list');
 
     el.querySelector('.request-row').click();
     await flush();
     expect(window.history.length).toBe(before + 2);
-    expect(window.location.pathname).toBe('/ai/c1');
-    expect(query().get('e')).toBe('claude');
+    expect(window.location.pathname).toBe('/ai/c1/claude');
     expect(el.textContent).toContain('返信です');
   });
 
   it('popstate restores the screen and the selections', async () => {
-    await mountAt('/ai/?v=translate&e=claude&from=ja&to=zh');
+    await mountAt('/ai/translate/ja-zh/claude');
     tab('一覧').click();
     await flush();
     expect(el.querySelector('.req-title')).not.toBeNull();
 
-    window.history.pushState(null, '', '/ai/?v=translate&e=claude&from=ja&to=zh');
+    window.history.pushState(null, '', '/ai/translate/ja-zh/claude');
     window.dispatchEvent(new PopStateEvent('popstate'));
     await flush();
     expect(el.querySelector('.translate-input')).not.toBeNull();
@@ -187,7 +180,7 @@ describe('URL carries the view and the selections', () => {
   });
 
   it('popstate opens the conversation named by the path', async () => {
-    await mountAt('/ai/?v=list');
+    await mountAt('/ai/list');
     window.history.pushState(null, '', '/ai/c1');
     window.dispatchEvent(new PopStateEvent('popstate'));
     await flush();
@@ -195,10 +188,51 @@ describe('URL carries the view and the selections', () => {
     expect(tab('会話').classList.contains('active')).toBe(true);
   });
 
-  it('a thread deep link applies the model from the URL over the pref', async () => {
+  it('a thread deep link applies the model from the path over the pref', async () => {
+    localStorage.setItem('ai:groq-model:v1', 'openai/gpt-oss-120b');
+    await mountAt('/ai/c1/groq/20b');
+    expect(el.textContent).toContain('返信です');
+    expect(localStorage.getItem('ai:groq-model:v1')).toBe('openai/gpt-oss-20b');
+  });
+});
+
+describe('legacy query URLs (PR #21) migrate to paths', () => {
+  it('opens the list from ?v=list and rewrites the URL to /ai/list', async () => {
+    await mountAt('/ai/?v=list');
+    expect(el.querySelector('.req-title')?.textContent).toContain('URL確認用の会話');
+    expect(window.location.pathname).toBe('/ai/list');
+    expect(window.location.search).toBe('');
+  });
+
+  it('restores the translate selections from the query and rewrites to a path', async () => {
+    await mountAt('/ai/?v=translate&e=claude&from=ja&to=zh');
+    expect(el.querySelector('.translate-source-select').value).toBe('ja');
+    expect(el.querySelector('.translate-target-select').value).toBe('zh');
+    expect(window.location.pathname).toBe('/ai/translate/ja-zh/claude');
+    expect(window.location.search).toBe('');
+  });
+
+  it('restores the new-conversation engine and model from the query', async () => {
+    await mountAt('/ai/?v=new&e=groq&m=openai/gpt-oss-20b');
+    expect(el.querySelector('#chat-model-select').value).toBe('openai/gpt-oss-20b');
+    expect(window.location.pathname).toBe('/ai/new/groq/20b');
+    expect(window.location.search).toBe('');
+  });
+
+  it('applies the model of a legacy thread query URL and drops the query', async () => {
     localStorage.setItem('ai:groq-model:v1', 'openai/gpt-oss-120b');
     await mountAt('/ai/c1?e=groq&m=openai%2Fgpt-oss-20b');
     expect(el.textContent).toContain('返信です');
     expect(localStorage.getItem('ai:groq-model:v1')).toBe('openai/gpt-oss-20b');
+    // The thread's own engine (from the server data) rules the path.
+    expect(window.location.pathname).toBe('/ai/c1/claude');
+    expect(window.location.search).toBe('');
+  });
+
+  it('drops the internal ?rv= reload marker once loaded', async () => {
+    await mountAt('/ai/list?rv=1234567890');
+    expect(el.querySelector('.req-title')?.textContent).toContain('URL確認用の会話');
+    expect(window.location.pathname).toBe('/ai/list');
+    expect(window.location.search).toBe('');
   });
 });
