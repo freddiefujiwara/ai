@@ -59,8 +59,8 @@ async function mountAndOpen(resultImpl) {
   app = createApp(App);
   app.mount(el);
   await flush();
-  // The default screen is the translate panel; go to the list via the logo.
-  el.querySelector('.brand').click();
+  // The default screen is the translate panel; go to the list via the 一覧 tab.
+  [...el.querySelectorAll('.view-tabs button')].find((b) => b.textContent.includes('一覧')).click();
   await flush();
   el.querySelector('.request-row').click();
   await flush();
@@ -120,14 +120,14 @@ describe('thread view header refresh', () => {
     app = createApp(App);
     app.mount(el);
     await flush();
-    // Go to the list via the logo (the default screen is the translate panel).
-    el.querySelector('.brand').click();
+    // Go to the list via the 一覧 tab (the default screen is the translate panel).
+    [...el.querySelectorAll('.view-tabs button')].find((b) => b.textContent.includes('一覧')).click();
     await flush();
     // List view: the button is there.
     expect(el.querySelector('.site-nav .session-note .nav-refresh')).not.toBeNull();
 
     // A new conversation has no id yet, so there is nothing to refresh.
-    el.querySelector('.chat-actions .primary-btn').click();
+    [...el.querySelectorAll('.view-tabs button')].find((b) => b.textContent.includes('新しい会話')).click();
     await flush();
     expect(el.querySelector('.thread-title')?.textContent).toContain('新しい会話');
     expect(el.querySelector('.site-nav .session-note .nav-refresh')).toBeNull();

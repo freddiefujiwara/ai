@@ -66,8 +66,8 @@ describe('markdown rendering in thread view', () => {
     app = createApp(App);
     app.mount(el);
     await flush();
-    // The default screen is the translate panel; go to the list via the logo.
-    el.querySelector('.brand').click();
+    // The default screen is the translate panel; go to the list via the 一覧 tab.
+    [...el.querySelectorAll('.view-tabs button')].find((b) => b.textContent.includes('一覧')).click();
     await flush();
     el.querySelector('.request-row').click();
     await flush();
@@ -106,8 +106,8 @@ describe('markdown rendering in thread view', () => {
     app = createApp(App);
     app.mount(el);
     await flush();
-    // The default screen is the translate panel; go to the list via the logo.
-    el.querySelector('.brand').click();
+    // The default screen is the translate panel; go to the list via the 一覧 tab.
+    [...el.querySelectorAll('.view-tabs button')].find((b) => b.textContent.includes('一覧')).click();
     await flush();
     el.querySelector('.request-row').click();
     await flush();

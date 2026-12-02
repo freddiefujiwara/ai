@@ -121,7 +121,7 @@ body {
   justify-content: center;
   font-family: "Shippori Mincho B1", "Hiragino Mincho ProN", "Yu Mincho", serif;
   font-weight: 700;
-  font-size: 22px;
+  font-size: 21px;
   box-shadow: var(--shadow-sm);
   flex: none;
 }
@@ -432,11 +432,37 @@ button.ghost.active {
   padding: 12px 20px 40px;
 }
 
-.chat-actions {
+/* 画面切替のタブ (翻訳 / 一覧 / 新しい会話)。見た目は reader の
+   .view-tabs と同一に揃える。 */
+.view-tabs {
   display: flex;
-  gap: 8px;
-  align-items: center;
-  margin: 4px 0 16px;
+  gap: 4px;
+  list-style: none;
+  margin: 0 0 16px;
+  padding: 4px;
+  background: var(--track);
+  border-radius: 999px;
+}
+
+.view-tabs button {
+  flex: 1;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  padding: 5px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.view-tabs button.active {
+  color: var(--link);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
 }
 
 /* ヘッダーの「更新」ボタンは reader と同じ控えめな寸法にする。 */
@@ -445,6 +471,21 @@ button.ghost.active {
   padding: 8px 12px;
   min-height: 38px;
   white-space: nowrap;
+}
+
+/* ログアウトはほぼ使わないので、ヘッダーの隅にひっそり置く
+   (reader の .nav-logout と同一)。 */
+.nav-logout {
+  background: none;
+  border: 0;
+  box-shadow: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 6px 2px;
+  min-height: 0;
+  white-space: nowrap;
+  cursor: pointer;
 }
 
 .primary-btn {
@@ -981,20 +1022,8 @@ button.ghost.active {
   flex: none;
 }
 
-.unread-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  background: var(--surface-elevated);
-  color: var(--link-active);
-  font: inherit;
-  font-weight: 900;
-  font-size: 13px;
-  padding: 7px 12px;
-  border: 0;
-  border-radius: 999px;
-  white-space: nowrap;
-}
+/* 「未読 N」のピルの定義は共通クローム側 (.unread-pill) に一本化
+   している (reader と同一の値)。 */
 
 .danger-btn {
   background: var(--surface);

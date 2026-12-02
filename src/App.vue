@@ -307,6 +307,30 @@ function refreshThreadInBackground() {
 // ヘッダーの更新ボタンの表示状態は、表示中の画面側の背景更新に合わせる。
 const refreshing = computed(() => (view.value === 'list' ? listRefreshing.value : threadRefreshing.value));
 
+// 上部タブの選択状態。タブは「翻訳」「一覧」「新しい会話」の3つ。
+// 会話を開いている間は文脈として「一覧」側に倒し、新しい会話の
+// 作成画面だけが「新しい会話」タブになる。
+const activeTab = computed(() => {
+  if (view.value === 'translate') return 'translate';
+  if (view.value === 'list') return 'list';
+  return currentId.value ? 'list' : 'new';
+});
+
+// タブの切り替え。会話から離れるときはURLも一覧のものへ戻し、
+// 再読み込みで会話が開き直さないようにする。
+function goTab(tab) {
+  if (tab === 'translate') {
+    openTranslate();
+    pushListUrl();
+  } else if (tab === 'list') {
+    backToList();
+  } else {
+    stopPolling();
+    openNew();
+    pushListUrl();
+  }
+}
+
 // ヘッダーの手動更新も、定期取得と同じ背景更新を使う (reader の
 // onManualRefresh と同じ形)。一覧では一覧を、詳細では開いている
 // 会話を取り直す。どちらも読み込み表示で画面をブロックしない。
@@ -442,12 +466,12 @@ function backToList({ push = true } = {}) {
   loadList();
 }
 
-// ヘッダーのロゴ (ブランド) を押したときの遷移先はトップ = 一覧。
-// どの画面からでも一覧へ戻れるため、画面ごとの「一覧へ戻る」
-// リンクは置かない。翻訳の裏会話のポーリングも止めてから戻る。
+// ヘッダーのロゴ (ブランド) を押したときの遷移先はトップ =
+// 翻訳タブ (既定の画面)。どの画面からでもここへ戻れるため、
+// 画面ごとの戻るリンクは置かない。
 function goHome() {
-  stopTranslatePolling();
-  backToList();
+  openTranslate();
+  pushListUrl();
 }
 
 // ブラウザの戻る/進む: URLに合わせて表示を切り替える。URL自体は
@@ -761,7 +785,7 @@ onBeforeUnmount(() => {
   </div>
 
   <nav class="site-nav">
-    <a class="brand" :href="appBase" @click.prevent="goHome">
+    <a class="brand" :href="appBase" aria-label="トップへ移動" @click.prevent="goHome">
       <span class="brand-mark">智</span>
       <span class="brand-text">
         <span class="brand-name">AI</span>
@@ -778,11 +802,17 @@ onBeforeUnmount(() => {
         :disabled="refreshing"
         @click="onManualRefresh"
       >{{ refreshing ? '更新中…' : '更新' }}</button>
-      <button class="ghost-btn" type="button" @click="signOut">サインアウト</button>
+      <button class="nav-logout" type="button" @click="signOut">ログアウト</button>
     </span>
   </nav>
 
   <main class="chat-layout">
+    <div v-if="session" class="view-tabs" role="tablist" aria-label="画面切替">
+      <button type="button" role="tab" :aria-selected="activeTab === 'translate'" :class="{ active: activeTab === 'translate' }" @click="goTab('translate')">翻訳</button>
+      <button type="button" role="tab" :aria-selected="activeTab === 'list'" :class="{ active: activeTab === 'list' }" @click="goTab('list')">一覧</button>
+      <button type="button" role="tab" :aria-selected="activeTab === 'new'" :class="{ active: activeTab === 'new' }" @click="goTab('new')">新しい会話</button>
+    </div>
+
     <template v-if="!session">
       <section class="panel center signin-box">
         <p>Googleログインが必要です</p>
@@ -795,10 +825,6 @@ onBeforeUnmount(() => {
     </template>
 
     <template v-else-if="view === 'list'">
-      <div class="chat-actions">
-        <button class="primary-btn" type="button" @click="openNew">新しい会話</button>
-        <button class="ghost-btn" type="button" @click="openTranslate">翻訳</button>
-      </div>
       <p v-if="listError" class="error">{{ listError }}</p>
       <p v-if="listLoading" class="meta"><span class="spinner"></span>読み込んでいます…</p>
       <p v-else-if="requests.length === 0" class="meta">まだ会話がありません。「新しい会話」から始められます。</p>
