@@ -107,6 +107,9 @@ test("ai staging mocked session: titles, loading UI, rename and delete", async (
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
 
+  // The default screen is the translate panel; the logo leads to the list.
+  await page.locator(".brand").click();
+
   // List: an unnamed conversation shows its preview, a named one its title.
   await expect(page.locator(".req-title", { hasText: "最初の依頼文のプレビュー" })).toBeVisible();
   await expect(page.locator(".req-title", { hasText: "付けた名前の会話" })).toBeVisible();
@@ -244,6 +247,8 @@ test("ai staging long titles do not overflow at phone width", async ({ page }) =
 
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
+  // The default screen is the translate panel; the logo leads to the list.
+  await page.locator(".brand").click();
   await expect(page.locator(".req-title").first()).toBeVisible();
 
   // No horizontal overflow anywhere in the document.
@@ -338,6 +343,8 @@ test("ai staging opening a thread scrolls to the latest message", async ({ page 
 
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
+  // The default screen is the translate panel; the logo leads to the list.
+  await page.locator(".brand").click();
   await page.locator(".request-item").first().locator(".request-row").click();
   await expect(page.getByText("最後のメッセージです")).toBeAttached();
 
@@ -414,6 +421,8 @@ test("ai staging per-thread URLs: open, reload, back and deep link", async ({ pa
   // Open from the list: the URL becomes the thread URL.
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
+  // The default screen is the translate panel; the logo leads to the list.
+  await page.locator(".brand").click();
   await page
     .locator(".request-item", { hasText: "ルート確認用の会話1" })
     .locator(".request-row")
@@ -427,10 +436,14 @@ test("ai staging per-thread URLs: open, reload, back and deep link", async ({ pa
   await expect(page.locator(".thread-title")).toHaveText("ルート確認用の会話1");
   await expect(page).toHaveURL(/\/ai\/staging\/route-1$/);
 
-  // Browser back: back to the list and the list URL.
+  // Browser back: back to the root URL. The reload above discarded
+  // the in-app state, so the app boots fresh and lands on the
+  // default screen (the translate panel); the logo leads to the list.
   await page.goBack();
-  await expect(page.locator(".req-title", { hasText: "ルート確認用の会話2" })).toBeVisible();
   await expect(page).toHaveURL(/\/ai\/staging\/$/);
+  await expect(page.locator(".translate-input")).toBeVisible();
+  await page.locator(".brand").click();
+  await expect(page.locator(".req-title", { hasText: "ルート確認用の会話2" })).toBeVisible();
 
   // Deep link: visiting a thread URL directly opens that thread.
   await page.goto("/ai/staging/route-2");
@@ -496,6 +509,8 @@ test("ai staging list auto-refresh flags unread replies until opened", async ({ 
 
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
+  // The default screen is the translate panel; the logo leads to the list.
+  await page.locator(".brand").click();
   await expect(page.locator(".req-title", { hasText: "自動更新確認用の会話" })).toBeVisible();
   await expect(page.locator(".unread-dot")).toHaveCount(0);
   await expect(page.locator(".unread-pill")).toHaveCount(0);
@@ -602,6 +617,8 @@ test("ai staging thread header refresh and reply attachments", async ({ page }) 
 
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
+  // The default screen is the translate panel; the logo leads to the list.
+  await page.locator(".brand").click();
   await page
     .locator(".request-item", { hasText: "添付確認の依頼です" })
     .locator(".request-row")
@@ -688,7 +705,9 @@ test("ai staging header refresh matches reader layout and background behavior", 
       route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(obj) });
     if (action === "list") {
       listCalls += 1;
-      if (listCalls > 1) await refreshGate;
+      // Calls 1-2 are the mount fetch and the logo navigation to
+      // the list; the gate holds the manual refresh (call 3).
+      if (listCalls > 2) await refreshGate;
       return json({ ok: true, requests: state.requests });
     }
     return json({ ok: false, error: "unknown action" });
@@ -696,6 +715,8 @@ test("ai staging header refresh matches reader layout and background behavior", 
 
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
+  // The default screen is the translate panel; the logo leads to the list.
+  await page.locator(".brand").click();
   await expect(page.locator(".req-title", { hasText: "手動更新確認用の会話" })).toBeVisible();
 
   // Position: inside the header's session-note, not the list row.
@@ -723,7 +744,7 @@ test("ai staging header refresh matches reader layout and background behavior", 
   await expect(page.locator(".unread-dot")).toBeVisible();
   await expect(page.locator(".site-nav .session-note .unread-pill")).toContainText("未読 1");
   await expect(page.locator(".chat-actions .unread-pill")).toHaveCount(0);
-  expect(listCalls).toBe(2);
+  expect(listCalls).toBe(3);
 });
 
 // Translate panel (DeepL-style): a dedicated screen with a source
@@ -782,7 +803,10 @@ test("ai staging translate panel: panes, swap and output", async ({ page }) => {
 
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
-  await page.getByRole("button", { name: "翻訳", exact: true }).click();
+
+  // The panel is the default screen (no list-view button involved),
+  // and it has no back-to-list button: the header logo is the way back.
+  await expect(page.getByRole("button", { name: "← 一覧に戻る" })).toHaveCount(0);
 
   // Panel layout: source select defaults to auto-detect, target
   // select lists the three languages, both panes are present.
@@ -826,8 +850,8 @@ test("ai staging translate panel: panes, swap and output", async ({ page }) => {
   // Nothing was rendered as chat bubbles on this screen.
   await expect(page.locator(".bubble")).toHaveCount(0);
 
-  // Back to the list.
-  await page.getByRole("button", { name: "← 一覧に戻る" }).click();
+  // Back to the list via the header logo.
+  await page.locator(".brand").click();
   await expect(page.getByRole("button", { name: "新しい会話" })).toBeVisible();
 });
 
@@ -889,6 +913,8 @@ test("ai staging mocked session: replies render as markdown, sent text stays pla
 
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
+  // The default screen is the translate panel; the logo leads to the list.
+  await page.locator(".brand").click();
   await page
     .locator(".request-item", { hasText: "Markdown確認の依頼です" })
     .locator(".request-row")

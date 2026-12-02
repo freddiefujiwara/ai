@@ -64,9 +64,13 @@ describe('list background polling and unread flags', () => {
     app = createApp(App);
     app.mount(el);
     await flush();
+    // The default screen is the translate panel; go to the list via
+    // the logo (mount fetches once, the logo navigation fetches again).
+    el.querySelector('.brand').click();
+    await flush();
 
-    // Initial load: one list call, thread shown, no unread flag yet.
-    expect(listRequests).toHaveBeenCalledTimes(1);
+    // Initial load: thread shown, no unread flag yet.
+    expect(listRequests).toHaveBeenCalledTimes(2);
     expect(el.querySelector('.req-title')?.textContent).toContain('ポーリング確認用の会話');
     expect(el.querySelector('.unread-dot')).toBeNull();
     expect(el.querySelector('.unread-pill')).toBeNull();
@@ -76,7 +80,7 @@ describe('list background polling and unread flags', () => {
     current = [{ ...THREAD, status: 'replied', last_activity_at: '2026-11-25T01:05:00.000Z' }];
     await vi.advanceTimersByTimeAsync(60_000);
     await flush();
-    expect(listRequests.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(listRequests.mock.calls.length).toBeGreaterThanOrEqual(3);
     expect(el.querySelector('.unread-dot')).not.toBeNull();
     expect(el.querySelector('.unread-pill')?.textContent).toContain('未読 1');
 
@@ -106,7 +110,9 @@ describe('list background polling and unread flags', () => {
     let releaseRefresh;
     listRequests.mockImplementation(() => {
       calls += 1;
-      if (calls === 1) {
+      // Calls 1-2 are the mount fetch and the logo navigation to the
+      // list; the hanging promise is for the manual refresh below.
+      if (calls <= 2) {
         return Promise.resolve({ ok: true, requests: [{ ...THREAD }] });
       }
       return new Promise((resolve) => {
@@ -120,6 +126,9 @@ describe('list background polling and unread flags', () => {
 
     app = createApp(App);
     app.mount(el);
+    await flush();
+    // Go to the list via the logo (the default screen is the translate panel).
+    el.querySelector('.brand').click();
     await flush();
 
     // Reader places refresh in the global header's session-note area,
@@ -136,7 +145,7 @@ describe('list background polling and unread flags', () => {
     // the existing list stays on screen (no blocking loading row).
     refresh.click();
     await flush();
-    expect(listRequests).toHaveBeenCalledTimes(2);
+    expect(listRequests).toHaveBeenCalledTimes(3);
     expect(refresh.disabled).toBe(true);
     expect(refresh.textContent).toContain('更新中…');
     expect(el.querySelector('.req-title')?.textContent).toContain('ポーリング確認用の会話');
@@ -157,7 +166,10 @@ describe('list background polling and unread flags', () => {
     app = createApp(App);
     app.mount(el);
     await flush();
-    expect(listRequests).toHaveBeenCalledTimes(1);
+    // Go to the list via the logo (the default screen is the translate panel).
+    el.querySelector('.brand').click();
+    await flush();
+    expect(listRequests).toHaveBeenCalledTimes(2);
 
     // Hide the page, let 61s pass, then show it again: reader-style
     // foreground refresh fires right away (no full interval wait).
@@ -166,12 +178,12 @@ describe('list background polling and unread flags', () => {
     await vi.advanceTimersByTimeAsync(61_000);
     await flush();
     // While hidden, the interval does not fetch.
-    expect(listRequests).toHaveBeenCalledTimes(1);
+    expect(listRequests).toHaveBeenCalledTimes(2);
 
     Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
     document.dispatchEvent(new Event('visibilitychange'));
     await flush();
-    expect(listRequests).toHaveBeenCalledTimes(2);
+    expect(listRequests).toHaveBeenCalledTimes(3);
 
     delete document.visibilityState;
   });
