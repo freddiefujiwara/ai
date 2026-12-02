@@ -143,7 +143,9 @@ describe('URL carries the view and the selections as a path', () => {
     expect(window.location.pathname).toBe('/ai/translate/auto-ja/groq/120b');
     setSelect('.translate-source-select', 'zh');
     await flush();
-    expect(window.location.pathname).toBe('/ai/translate/zh-ja/groq/120b');
+    // Chinese in the pair switches the automatic default model
+    // to qwen (see the priority rules below).
+    expect(window.location.pathname).toBe('/ai/translate/zh-ja/groq/qwen');
     expect(window.history.length).toBe(before);
   });
 
