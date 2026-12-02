@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { postJson, getJson, exchangeSession, ask, rename, deleteRequest } from '../src/lib/api.js';
+import { postJson, getJson, exchangeSession, ask, answer, rename, deleteRequest } from '../src/lib/api.js';
 
 function okFetcher(data, seen) {
   return vi.fn(async (url, init) => {
@@ -55,5 +55,28 @@ describe('api wrapper', () => {
     expect(JSON.parse(seen[0].init.body)).toEqual({ action: 'ask', sessionToken: 's', prompt: 'quick question', engine: 'groq' });
     await ask('s', 'deep request', 'Muse', { apiUrl: 'https://example.invalid/exec', fetcher: f });
     expect(JSON.parse(seen[1].init.body)).toEqual({ action: 'ask', sessionToken: 's', prompt: 'deep request' });
+  });
+
+  it('ask sends model only for groq, and keeps it out of the request options', async () => {
+    const seen = [];
+    const f = okFetcher({ ok: true, id: 'x', status: 'replied', engine: 'groq' }, seen);
+    await ask('s', 'quick question', 'groq', { apiUrl: 'https://example.invalid/exec', fetcher: f, model: 'openai/gpt-oss-20b' });
+    expect(JSON.parse(seen[0].init.body)).toEqual({
+      action: 'ask', sessionToken: 's', prompt: 'quick question', engine: 'groq', model: 'openai/gpt-oss-20b',
+    });
+    // A model named for a Muse ask is not sent (the mail side has no models).
+    await ask('s', 'deep request', 'Muse', { apiUrl: 'https://example.invalid/exec', fetcher: f, model: 'openai/gpt-oss-20b' });
+    expect(JSON.parse(seen[1].init.body)).toEqual({ action: 'ask', sessionToken: 's', prompt: 'deep request' });
+  });
+
+  it('answer sends the model when one is given', async () => {
+    const seen = [];
+    const f = okFetcher({ ok: true, id: 'x', status: 'replied', round: 2 }, seen);
+    await answer('s', 'x', 'follow up', { apiUrl: 'https://example.invalid/exec', fetcher: f, model: 'qwen/qwen3.8-27b' });
+    expect(JSON.parse(seen[0].init.body)).toEqual({
+      action: 'answer', sessionToken: 's', id: 'x', text: 'follow up', model: 'qwen/qwen3.8-27b',
+    });
+    await answer('s', 'x', 'plain follow up', { apiUrl: 'https://example.invalid/exec', fetcher: f });
+    expect(JSON.parse(seen[1].init.body)).toEqual({ action: 'answer', sessionToken: 's', id: 'x', text: 'plain follow up' });
   });
 });

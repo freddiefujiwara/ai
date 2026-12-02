@@ -53,15 +53,26 @@ export function exchangeSession(idToken, opts) {
 // 新しい依頼を送る。-> { ok, id, status, engine }
 // engine は 'Muse' (メール橋・非同期) か 'groq' (即時応答)。省略時は
 // サーバー側の既定 (Muse) になるので、groq のときだけ送る。
-export function ask(sessionToken, prompt, engine, opts) {
+// opts.model は Groq のモデル指定 (許可リスト内のみサーバーが採用し、
+// それ以外はサーバー側の既定に倒れる)。groq の ask のときだけ送る。
+export function ask(sessionToken, prompt, engine, opts = {}) {
+  const { model, ...rest } = opts || {};
   const body = { action: 'ask', sessionToken, prompt };
-  if (engine === 'groq') body.engine = 'groq';
-  return postJson(body, opts);
+  if (engine === 'groq') {
+    body.engine = 'groq';
+    if (model) body.model = model;
+  }
+  return postJson(body, rest);
 }
 
 // 同じ会話に続きを送る。-> { ok, id, status: 'pending', round }
-export function answer(sessionToken, id, text, opts) {
-  return postJson({ action: 'answer', sessionToken, id, text }, opts);
+// opts.model は Groq 会話の続きでのモデル指定。呼び出し側が Groq
+// 会話のときだけ渡す (サーバーも Groq 経路でのみ使う)。
+export function answer(sessionToken, id, text, opts = {}) {
+  const { model, ...rest } = opts || {};
+  const body = { action: 'answer', sessionToken, id, text };
+  if (model) body.model = model;
+  return postJson(body, rest);
 }
 
 // 会話に名前を付ける (空文字でクリア)。-> { ok, id, title }
