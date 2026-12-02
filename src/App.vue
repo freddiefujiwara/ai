@@ -8,6 +8,7 @@ import { loadEnginePref, saveEnginePref } from './lib/engine.js';
 import { threadIdFromPath, threadPath, listPath } from './lib/route.js';
 import { loadSeen, saveSeen, seedSeen, markSeen, pruneSeen, unreadIds } from './lib/seen.js';
 import { renderMarkdown } from './lib/markdown.js';
+import { buildReloadUrl, detectNewVersion } from './lib/versionCheck.js';
 import {
   TRANSLATE_LANGS, TRANSLATE_SOURCE_AUTO, detectLang, translateLangLabel,
   buildTranslateRequest, extractOriginalText,
@@ -328,6 +329,27 @@ function syncListPolling() {
 
 watch([session, view], syncListPolling);
 
+// 新しい版が配信されていたら知らせる。ホーム画面のアプリでは
+// 開いた時点の JS が保持され続けるため、起動時と前面復帰の
+// ときに、間隔を空けて配信中の HTML と見比べる (versionCheck)。
+const updateAvailable = ref(false);
+let lastVersionCheckAt = 0;
+const VERSION_CHECK_INTERVAL_MS = 5 * 60_000;
+
+async function maybeCheckForNewVersion() {
+  if (updateAvailable.value) return;
+  const now = Date.now();
+  if (now - lastVersionCheckAt < VERSION_CHECK_INTERVAL_MS) return;
+  lastVersionCheckAt = now;
+  if (await detectNewVersion()) updateAvailable.value = true;
+}
+
+// その場で最新版へ読み直す。クエリに時刻を付けて遷移し、
+// キャッシュに残った古い HTML を確実に避ける。
+function applyAppUpdate() {
+  window.location.replace(buildReloadUrl());
+}
+
 // しばらく裏に回って戻ってきたら、その場で背景更新する (reader と
 // 同じ流儀)。裏にいる間はタイマー側も取得しない。
 function onVisibilityChange() {
@@ -335,6 +357,7 @@ function onVisibilityChange() {
     listHiddenAt = Date.now();
     return;
   }
+  maybeCheckForNewVersion();
   if (session.value && view.value === 'list' && listHiddenAt && Date.now() - listHiddenAt > LIST_REFRESH_MS) {
     listHiddenAt = 0;
     refreshListInBackground();
@@ -680,6 +703,7 @@ function onAttachmentError(e) {
 }
 
 onMounted(async () => {
+  maybeCheckForNewVersion();
   window.addEventListener('popstate', onPopState);
   document.addEventListener('visibilitychange', onVisibilityChange);
   const initialId = routeThreadId();
@@ -707,6 +731,11 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
+  <div v-if="updateAvailable" class="update-bar" role="status">
+    <span>新しい版があります</span>
+    <button type="button" class="update-bar-button" @click="applyAppUpdate">更新</button>
+  </div>
+
   <nav class="site-nav">
     <a class="brand" :href="appBase">
       <span class="brand-mark">智</span>

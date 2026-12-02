@@ -911,3 +911,30 @@ test("ai staging mocked session: replies render as markdown, sent text stays pla
   await expect(out.locator("strong")).toHaveCount(0);
   await expect(out).toContainText("**太字**");
 });
+
+// New-version banner (reader's versionCheck, ported): on load the app
+// fetches its own root HTML with fetch() and compares the entry bundle
+// name with the one currently running. Intercepting only the fetch
+// (resourceType "fetch", not the document navigation) and answering
+// with HTML that names a different bundle simulates a newer deployment
+// without touching the real staging build.
+test("ai staging new version banner appears when deployed bundle differs", async ({ page }) => {
+  const fakeHtml =
+    "<!DOCTYPE html><html><head>" +
+    '<script type="module" crossorigin src="/ai/staging/assets/index-NewVersion9.js"></script>' +
+    "</head><body></body></html>";
+  await page.route(/\/ai\/staging\/?$/, async (route) => {
+    if (route.request().resourceType() === "fetch") {
+      await route.fulfill({ status: 200, contentType: "text/html", body: fakeHtml });
+    } else {
+      await route.continue();
+    }
+  });
+
+  const resp = await page.goto("/ai/staging/");
+  expect(resp.status()).toBe(200);
+  const bar = page.locator(".update-bar");
+  await expect(bar).toBeVisible();
+  await expect(bar).toContainText("新しい版があります");
+  await expect(bar.getByRole("button", { name: "更新" })).toBeVisible();
+});
