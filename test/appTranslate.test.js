@@ -67,23 +67,34 @@ function setSelect(selector, value) {
 }
 
 describe('translate panel', () => {
-  it('is the default screen, has no back-to-list button, and the logo leads to the list', async () => {
+  it('is the default screen under the 翻訳 tab, has no back-to-list button, and the logo leads back to it', async () => {
     await mountAndOpenPanel();
 
-    // No per-screen way back: the header logo is the way to the list.
+    // No per-screen way back: navigation is the tab bar and the logo.
     const back = [...el.querySelectorAll('button')].find((b) => b.textContent.includes('一覧に戻る'));
     expect(back).toBeUndefined();
 
-    el.querySelector('.brand').click();
+    // The tab bar offers 翻訳 / 一覧 / 新しい会話, 翻訳 active.
+    const tabs = [...el.querySelectorAll('.view-tabs button')];
+    expect(tabs.map((b) => b.textContent.trim())).toEqual(['翻訳', '一覧', '新しい会話']);
+    expect(tabs[0].classList.contains('active')).toBe(true);
+
+    // The 一覧 tab shows the list; the 翻訳 tab reopens the panel.
+    tabs[1].click();
     await flush();
     expect(el.querySelector('.translate-input')).toBeNull();
-    expect(el.querySelector('.chat-actions')).not.toBeNull();
-
-    // From the list, the 翻訳 button reopens the panel.
-    const btn = [...el.querySelectorAll('.chat-actions button')].find((b) => b.textContent.includes('翻訳'));
-    btn.click();
+    expect(tabs[1].classList.contains('active')).toBe(true);
+    tabs[0].click();
     await flush();
     expect(el.querySelector('.translate-input')).not.toBeNull();
+
+    // From the list, the logo (top) also leads back to the panel.
+    tabs[1].click();
+    await flush();
+    el.querySelector('.brand').click();
+    await flush();
+    expect(el.querySelector('.translate-input')).not.toBeNull();
+    expect(tabs[0].classList.contains('active')).toBe(true);
   });
 
   it('opens with auto-detect source, a target select and two panes; detection is shown', async () => {
@@ -243,8 +254,8 @@ describe('translate requests in the chat history', () => {
     app = createApp(App);
     app.mount(el);
     await flush();
-    // Go to the list via the logo (the default screen is the translate panel).
-    el.querySelector('.brand').click();
+    // Go to the list via the 一覧 tab (the default screen is the translate panel).
+    [...el.querySelectorAll('.view-tabs button')].find((b) => b.textContent.includes('一覧')).click();
     await flush();
     el.querySelector('.request-row').click();
     await flush();

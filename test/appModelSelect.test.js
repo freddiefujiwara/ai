@@ -69,7 +69,7 @@ describe('groq model select in chat', () => {
     app = createApp(App);
     app.mount(el);
     await flush();
-    el.querySelector('.chat-actions .primary-btn').click();
+    [...el.querySelectorAll('.view-tabs button')].find((b) => b.textContent.includes('新しい会話')).click();
     await flush();
 
     // Muse (the default engine) has no model select.
@@ -114,6 +114,9 @@ describe('groq model select in chat', () => {
     answer.mockImplementation(async () => ({ ok: true, id: 'g1', status: 'replied', round: 2, engine: 'groq' }));
     app = createApp(App);
     app.mount(el);
+    await flush();
+    // The default screen is the translate panel; go to the list via the 一覧 tab.
+    [...el.querySelectorAll('.view-tabs button')].find((b) => b.textContent.includes('一覧')).click();
     await flush();
     el.querySelector('.request-row').click();
     await flush();

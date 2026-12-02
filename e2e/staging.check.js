@@ -107,8 +107,8 @@ test("ai staging mocked session: titles, loading UI, rename and delete", async (
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
 
-  // The default screen is the translate panel; the logo leads to the list.
-  await page.locator(".brand").click();
+  // The default screen is the translate panel; the 一覧 tab leads to the list.
+  await page.getByRole("tab", { name: "一覧" }).click();
 
   // List: an unnamed conversation shows its preview, a named one its title.
   await expect(page.locator(".req-title", { hasText: "最初の依頼文のプレビュー" })).toBeVisible();
@@ -247,8 +247,8 @@ test("ai staging long titles do not overflow at phone width", async ({ page }) =
 
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
-  // The default screen is the translate panel; the logo leads to the list.
-  await page.locator(".brand").click();
+  // The default screen is the translate panel; the 一覧 tab leads to the list.
+  await page.getByRole("tab", { name: "一覧" }).click();
   await expect(page.locator(".req-title").first()).toBeVisible();
 
   // No horizontal overflow anywhere in the document.
@@ -343,8 +343,8 @@ test("ai staging opening a thread scrolls to the latest message", async ({ page 
 
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
-  // The default screen is the translate panel; the logo leads to the list.
-  await page.locator(".brand").click();
+  // The default screen is the translate panel; the 一覧 tab leads to the list.
+  await page.getByRole("tab", { name: "一覧" }).click();
   await page.locator(".request-item").first().locator(".request-row").click();
   await expect(page.getByText("最後のメッセージです")).toBeAttached();
 
@@ -421,8 +421,8 @@ test("ai staging per-thread URLs: open, reload, back and deep link", async ({ pa
   // Open from the list: the URL becomes the thread URL.
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
-  // The default screen is the translate panel; the logo leads to the list.
-  await page.locator(".brand").click();
+  // The default screen is the translate panel; the 一覧 tab leads to the list.
+  await page.getByRole("tab", { name: "一覧" }).click();
   await page
     .locator(".request-item", { hasText: "ルート確認用の会話1" })
     .locator(".request-row")
@@ -438,11 +438,11 @@ test("ai staging per-thread URLs: open, reload, back and deep link", async ({ pa
 
   // Browser back: back to the root URL. The reload above discarded
   // the in-app state, so the app boots fresh and lands on the
-  // default screen (the translate panel); the logo leads to the list.
+  // default screen (the translate panel); the 一覧 tab leads to the list.
   await page.goBack();
   await expect(page).toHaveURL(/\/ai\/staging\/$/);
   await expect(page.locator(".translate-input")).toBeVisible();
-  await page.locator(".brand").click();
+  await page.getByRole("tab", { name: "一覧" }).click();
   await expect(page.locator(".req-title", { hasText: "ルート確認用の会話2" })).toBeVisible();
 
   // Deep link: visiting a thread URL directly opens that thread.
@@ -509,8 +509,8 @@ test("ai staging list auto-refresh flags unread replies until opened", async ({ 
 
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
-  // The default screen is the translate panel; the logo leads to the list.
-  await page.locator(".brand").click();
+  // The default screen is the translate panel; the 一覧 tab leads to the list.
+  await page.getByRole("tab", { name: "一覧" }).click();
   await expect(page.locator(".req-title", { hasText: "自動更新確認用の会話" })).toBeVisible();
   await expect(page.locator(".unread-dot")).toHaveCount(0);
   await expect(page.locator(".unread-pill")).toHaveCount(0);
@@ -617,8 +617,8 @@ test("ai staging thread header refresh and reply attachments", async ({ page }) 
 
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
-  // The default screen is the translate panel; the logo leads to the list.
-  await page.locator(".brand").click();
+  // The default screen is the translate panel; the 一覧 tab leads to the list.
+  await page.getByRole("tab", { name: "一覧" }).click();
   await page
     .locator(".request-item", { hasText: "添付確認の依頼です" })
     .locator(".request-row")
@@ -662,8 +662,8 @@ test("ai staging thread header refresh and reply attachments", async ({ page }) 
 // Header layout follows reader: the manual refresh button sits in
 // the global header's session-note area (class "ghost nav-refresh",
 // label switches to "更新中…" while running), the unread pill sits
-// in the same header area before it, and neither lives in the list
-// action row any more. The refresh runs the same background update
+// in the same header area before it, and neither lives in the tab
+// bar or the list body any more. The refresh runs the same background update
 // as the polling, so the list stays on screen while it is in flight
 // (the second list response is gated to observe that state).
 test("ai staging header refresh matches reader layout and background behavior", async ({ page }) => {
@@ -705,7 +705,7 @@ test("ai staging header refresh matches reader layout and background behavior", 
       route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(obj) });
     if (action === "list") {
       listCalls += 1;
-      // Calls 1-2 are the mount fetch and the logo navigation to
+      // Calls 1-2 are the mount fetch and the tab navigation to
       // the list; the gate holds the manual refresh (call 3).
       if (listCalls > 2) await refreshGate;
       return json({ ok: true, requests: state.requests });
@@ -715,17 +715,17 @@ test("ai staging header refresh matches reader layout and background behavior", 
 
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
-  // The default screen is the translate panel; the logo leads to the list.
-  await page.locator(".brand").click();
+  // The default screen is the translate panel; the 一覧 tab leads to the list.
+  await page.getByRole("tab", { name: "一覧" }).click();
   await expect(page.locator(".req-title", { hasText: "手動更新確認用の会話" })).toBeVisible();
 
   // Position: inside the header's session-note, not the list row.
   const refresh = page.locator(".site-nav .session-note .nav-refresh");
   await expect(refresh).toBeVisible();
   await expect(refresh).toHaveText("更新");
-  await expect(page.locator(".chat-actions .nav-refresh")).toHaveCount(0);
-  // The action row holds only "新しい会話" and "翻訳" (no refresh).
-  await expect(page.locator(".chat-actions button")).toHaveCount(2);
+  await expect(page.locator(".view-tabs .nav-refresh")).toHaveCount(0);
+  // The tab bar holds only the three tabs (no refresh button).
+  await expect(page.locator(".view-tabs button")).toHaveCount(3);
 
   // The reply lands; a manual refresh picks it up in the background.
   state.requests = [
@@ -743,7 +743,7 @@ test("ai staging header refresh matches reader layout and background behavior", 
   await expect(refresh).toHaveText("更新");
   await expect(page.locator(".unread-dot")).toBeVisible();
   await expect(page.locator(".site-nav .session-note .unread-pill")).toContainText("未読 1");
-  await expect(page.locator(".chat-actions .unread-pill")).toHaveCount(0);
+  await expect(page.locator(".view-tabs .unread-pill")).toHaveCount(0);
   expect(listCalls).toBe(3);
 });
 
@@ -850,9 +850,10 @@ test("ai staging translate panel: panes, swap and output", async ({ page }) => {
   // Nothing was rendered as chat bubbles on this screen.
   await expect(page.locator(".bubble")).toHaveCount(0);
 
-  // Back to the list via the header logo.
-  await page.locator(".brand").click();
-  await expect(page.getByRole("button", { name: "新しい会話" })).toBeVisible();
+  // Back to the list via the 一覧 tab (the mock list is empty).
+  await page.getByRole("tab", { name: "一覧" }).click();
+  await expect(page.getByText("まだ会話がありません")).toBeVisible();
+  await expect(page.getByRole("tab", { name: "新しい会話" })).toBeVisible();
 });
 
 // Replies are rendered as Markdown (marked + DOMPurify): structure in
@@ -913,8 +914,8 @@ test("ai staging mocked session: replies render as markdown, sent text stays pla
 
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
-  // The default screen is the translate panel; the logo leads to the list.
-  await page.locator(".brand").click();
+  // The default screen is the translate panel; the 一覧 tab leads to the list.
+  await page.getByRole("tab", { name: "一覧" }).click();
   await page
     .locator(".request-item", { hasText: "Markdown確認の依頼です" })
     .locator(".request-row")
@@ -1016,7 +1017,7 @@ test("ai staging groq model select in chat and translate panel", async ({ page }
 
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
-  await page.getByRole("button", { name: "新しい会話" }).click();
+  await page.getByRole("tab", { name: "新しい会話" }).click();
 
   // Muse (default engine): no model select anywhere.
   await expect(page.locator("#chat-model-select")).toHaveCount(0);
@@ -1035,7 +1036,7 @@ test("ai staging groq model select in chat and translate panel", async ({ page }
 
   // The translate panel shares the remembered choice.
   await page.goto("/ai/staging/");
-  await page.getByRole("button", { name: "翻訳", exact: true }).click();
+  await page.getByRole("tab", { name: "翻訳" }).click();
   const translateSelect = page.locator("#translate-model-select");
   await expect(translateSelect).toBeVisible();
   await expect(translateSelect).toHaveValue("openai/gpt-oss-20b");
@@ -1045,4 +1046,107 @@ test("ai staging groq model select in chat and translate panel", async ({ page }
   const translateAsk = sent.filter((s) => s.action === "ask").at(-1);
   expect(translateAsk.body.engine).toBe("groq");
   expect(translateAsk.body.model).toBe("openai/gpt-oss-20b");
+});
+
+// Tab bar (reader-style .view-tabs): the three tabs 翻訳 / 一覧 /
+// 新しい会話 switch the screen, the active tab follows the screen
+// (an open conversation keeps 一覧 active), and the header logo
+// returns to the 翻訳 tab. Checked at phone width, where the three
+// tabs must fit on one row without horizontal overflow. Same
+// mocked-session setup as above; all data is dummy data.
+test("ai staging tab bar switches screens and fits at phone width", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "ai:session:v1:staging",
+      JSON.stringify({ token: "e2e-dummy-session", role: "owner", expiresAt: "2999-01-01T00:00:00.000Z" }),
+    );
+    if (localStorage.getItem("ai:seen:v1:staging") === null) {
+      localStorage.setItem("ai:seen:v1:staging", "{}");
+    }
+  });
+  await page.route(/script\.google\.com\/macros\//, async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    let action = url.searchParams.get("action");
+    if (req.method() === "POST") {
+      try {
+        action = JSON.parse(req.postData() || "{}").action;
+      } catch {
+        // keep the GET-derived action
+      }
+    }
+    const json = (obj) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(obj) });
+    if (action === "list") {
+      return json({
+        ok: true,
+        requests: [
+          {
+            id: "tab-1", status: "replied", round: 1,
+            created_at: "2026-11-25T01:00:00.000Z", last_activity_at: "2026-11-25T01:05:00.000Z",
+            title: "", preview: "タブ確認用の会話",
+          },
+        ],
+      });
+    }
+    if (action === "result") {
+      return json({
+        ok: true, id: "tab-1", status: "replied", round: 1, title: "",
+        created_at: "2026-11-25T01:00:00.000Z", last_activity_at: "2026-11-25T01:05:00.000Z",
+        messages: [
+          { round: 1, direction: "out", text: "タブ確認の依頼です", at: "2026-11-25T01:00:00.000Z" },
+          { round: 1, direction: "in", text: "タブ確認の返信です", at: "2026-11-25T01:05:00.000Z" },
+        ],
+      });
+    }
+    return json({ ok: false, error: "unknown action" });
+  });
+
+  const resp = await page.goto("/ai/staging/");
+  expect(resp.status()).toBe(200);
+
+  const tabTranslate = page.getByRole("tab", { name: "翻訳" });
+  const tabList = page.getByRole("tab", { name: "一覧" });
+  const tabNew = page.getByRole("tab", { name: "新しい会話" });
+
+  // Default screen: 翻訳 tab active, panel shown. The tab bar fits
+  // the phone width (no horizontal overflow).
+  await expect(tabTranslate).toHaveClass(/active/);
+  await expect(tabTranslate).toHaveAttribute("aria-selected", "true");
+  await expect(page.locator(".translate-input")).toBeVisible();
+  const overflow = await page.evaluate(() => ({
+    innerWidth: window.innerWidth,
+    scrollWidth: document.documentElement.scrollWidth,
+  }));
+  expect(overflow.scrollWidth).toBeLessThanOrEqual(overflow.innerWidth);
+  const barBox = await page.locator(".view-tabs").boundingBox();
+  expect(barBox).not.toBeNull();
+  expect(barBox.x + barBox.width).toBeLessThanOrEqual(390);
+
+  // 一覧 tab: the conversation list, tab active.
+  await tabList.click();
+  await expect(page.locator(".req-title", { hasText: "タブ確認用の会話" })).toBeVisible();
+  await expect(tabList).toHaveClass(/active/);
+
+  // 新しい会話 tab: the new-conversation composer, tab active.
+  await tabNew.click();
+  await expect(page.locator(".thread-title")).toHaveText("新しい会話");
+  await expect(page.locator(".composer textarea")).toBeVisible();
+  await expect(tabNew).toHaveClass(/active/);
+
+  // Opening a conversation from the list keeps 一覧 active.
+  await tabList.click();
+  await page.locator(".request-item").first().locator(".request-row").click();
+  await expect(page.getByText("タブ確認の返信です")).toBeVisible();
+  await expect(tabList).toHaveClass(/active/);
+  await expect(tabNew).not.toHaveClass(/active/);
+
+  // The header logo returns to the top = the 翻訳 tab.
+  await page.locator(".brand").click();
+  await expect(page.locator(".translate-input")).toBeVisible();
+  await expect(tabTranslate).toHaveClass(/active/);
+
+  // Header wording follows reader: the quiet button is ログアウト.
+  await expect(page.locator(".site-nav .nav-logout")).toHaveText("ログアウト");
 });
