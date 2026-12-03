@@ -13,7 +13,8 @@ import { renderMarkdown } from './lib/markdown.js';
 import { buildReloadUrl, detectNewVersion } from './lib/versionCheck.js';
 import {
   TRANSLATE_LANGS, TRANSLATE_SOURCE_AUTO, detectLang, translateLangLabel,
-  buildTranslateRequest, extractOriginalText,
+  buildTranslateRequest, extractOriginalText, isTranslateRequest,
+  parseTranslateRequest, translateSnippet,
 } from './lib/translate.js';
 
 // スレッド毎URLの土台。本番は "/ai/"、ステージングは
@@ -132,6 +133,14 @@ const translateOutput = ref('');
 const translateStatus = ref(''); // '' | 'pending' | 'replied' | 'timeout' | 'error'
 let translateId = null;
 let translateTimer = null;
+// 翻訳履歴 (翻訳画面の下に並べる)。裏会話のうち種別が翻訳のもの
+// だけを ai-gas の list (kind=translate) で取り、各行の原文・訳文は
+// result で詰める。一覧画面 (list) 側はサーバーが翻訳を除いて
+// 返すため、ここでは翻訳だけを別に持つ。
+const translateHistory = ref([]);
+const translateHistoryLoading = ref(false);
+let translateHistoryInFlight = null;
+const TRANSLATE_HISTORY_LIMIT = 20;
 // 入れ替え用: 自動判定で最後に検出できた原文言語。検出できない
 // 間はこの前回値で補い、それも無ければ日本語に倒す。
 const lastTranslateSource = ref('ja');
@@ -325,6 +334,7 @@ async function applyScreenRoute(route, { reloadList = true } = {}) {
     messages.value = [];
     view.value = 'translate';
     applyTranslateRoute(route);
+    loadTranslateHistory();
   }
 }
 
@@ -751,6 +761,7 @@ function openTranslate() {
   // タブで入ったときも、モデルが自動の既定のままなら言語に
   // 追随させる。
   if (!modelExplicit.value) autoTranslateModel();
+  loadTranslateHistory();
 }
 
 // 原文⇄訳先の入れ替え。原文側が自動判定のときは、検出できた言語
@@ -778,6 +789,88 @@ function stopTranslatePolling() {
   }
 }
 
+// 一覧の1件とその result から、翻訳履歴の行データを組み立てる。
+// 原文・言語の組は送信文 (翻訳依頼の指示文つき) から読み取り、
+// 訳文は最後の返信から取る。result が取れなかった場合は送信文
+// (一覧の preview) だけで組み立て、訳文は空に倒す。翻訳依頼として
+// 読み取れないものは null (履歴には載せない)。
+function buildHistoryEntry(item, data) {
+  const msgs = data && Array.isArray(data.messages) ? data.messages : [];
+  const out = msgs.find((m) => m.direction === 'out');
+  const ins = msgs.filter((m) => m.direction === 'in');
+  const parsed = parseTranslateRequest(out ? out.text : item.preview);
+  if (!parsed) return null;
+  return {
+    id: item.id,
+    created_at: item.created_at,
+    status: item.status,
+    source: parsed.source,
+    target: parsed.target,
+    original: parsed.original,
+    translated: ins.length ? ins[ins.length - 1].text : '',
+  };
+}
+
+// 翻訳履歴を取り直す (背景更新と同じ流儀: 多重実行は同じ
+// Promise を返し、失敗してもパネル本体は邪魔しない)。
+// ai-gas が種別 (kind) に対応する前は list が全件を返すため、
+// 翻訳依頼として読み取れるものだけを行にする (通常の会話は
+// 履歴に混ざらない)。対応後は kind=translate の分だけが返る。
+async function loadTranslateHistory() {
+  if (!session.value) return;
+  if (translateHistoryInFlight) return translateHistoryInFlight;
+  translateHistoryLoading.value = true;
+  const run = (async () => {
+    try {
+      const data = await listRequests(session.value.token, { kind: 'translate' });
+      const items = normalizeRequests(data.requests)
+        .filter((r) => isTranslateRequest(r.preview))
+        .slice(0, TRANSLATE_HISTORY_LIMIT);
+      const entries = await Promise.all(items.map(async (item) => {
+        let detail = null;
+        try {
+          detail = await result(session.value.token, item.id);
+        } catch (e) {
+          if (handleAuthFailure(e)) return null;
+        }
+        return buildHistoryEntry(item, detail);
+      }));
+      translateHistory.value = entries.filter(Boolean);
+    } catch (e) {
+      handleAuthFailure(e);
+    } finally {
+      translateHistoryLoading.value = false;
+      translateHistoryInFlight = null;
+    }
+  })();
+  translateHistoryInFlight = run;
+  return run;
+}
+
+// 履歴の行に出す言語の組 (例: 英語→日本語)。原文言語が自動判定の
+// 依頼では、原文の文字種からの推定で補う。どちらか欠けたら
+// 分かる分だけを出す。
+function historyLangPair(entry) {
+  const src = entry.source === TRANSLATE_SOURCE_AUTO ? detectLang(entry.original) : entry.source;
+  const parts = [];
+  if (src) parts.push(translateLangLabel(src));
+  if (entry.target) parts.push(translateLangLabel(entry.target));
+  return parts.join('→');
+}
+
+// 履歴の行を選んだとき: その原文と訳文をペインに読み込み、
+// 言語の組も合わせる (再編集・再翻訳できる状態にする)。
+// 会話画面へは遷移しない。
+function applyHistoryEntry(entry) {
+  stopTranslatePolling();
+  translateId = null;
+  translateSource.value = entry.source || TRANSLATE_SOURCE_AUTO;
+  if (entry.target) translateTarget.value = entry.target;
+  translateInput.value = entry.original;
+  translateOutput.value = entry.translated || '';
+  translateStatus.value = entry.translated ? 'replied' : '';
+}
+
 // 翻訳の裏会話を1回取りに行き、決着していたら訳文を出す。
 // 戻り値は「まだ待つかどうか」。
 async function fetchTranslateOnce() {
@@ -788,6 +881,7 @@ async function fetchTranslateOnce() {
       const replies = (data.messages || []).filter((m) => m.direction === 'in');
       translateOutput.value = replies.length ? replies[replies.length - 1].text : '';
       translateStatus.value = 'replied';
+      loadTranslateHistory();
       return false;
     }
     if (data.status === 'timeout') {
@@ -824,8 +918,11 @@ async function tryDirectTranslate(prompt) {
   translateStatus.value = 'replied';
   saveGroqModelPref(groqModel.value);
   try {
-    const reg = client.register({ model: groqModel.value, prompt, answer: answerText });
-    if (reg && typeof reg.catch === 'function') reg.catch(() => {});
+    const reg = client.register({ model: groqModel.value, prompt, answer: answerText, kind: 'translate' });
+    if (reg && typeof reg.then === 'function') {
+      // 登録できたら履歴を取り直して、その場で履歴にも出す。
+      reg.then(() => loadTranslateHistory(), () => {});
+    }
   } catch {
     // 登録の失敗は表示に影響させない。
   }
@@ -846,10 +943,11 @@ async function runTranslate() {
   if (translateEngine.value === 'groq' && await tryDirectTranslate(prompt)) return;
   let data;
   try {
-    data = await ask(
-      session.value.token, prompt, translateEngine.value,
-      translateEngine.value === 'groq' ? { model: groqModel.value } : undefined,
-    );
+    // 翻訳の裏会話には種別 (kind=translate) を付ける。一覧画面には
+    // サーバー側で翻訳が除かれて返り、翻訳履歴は種別で取り直す。
+    const askOpts = { kind: 'translate' };
+    if (translateEngine.value === 'groq') askOpts.model = groqModel.value;
+    data = await ask(session.value.token, prompt, translateEngine.value, askOpts);
     if (translateEngine.value === 'groq') saveGroqModelPref(groqModel.value);
     translateId = data.id;
   } catch (e) {
@@ -861,6 +959,7 @@ async function runTranslate() {
   if (typeof data.answer === 'string' && data.answer) {
     translateOutput.value = data.answer;
     translateStatus.value = 'replied';
+    loadTranslateHistory();
     return;
   }
   // Groq は即時に返ることもあるので、まず1回取りに行く。
@@ -1263,6 +1362,23 @@ onBeforeUnmount(() => {
           @click="runTranslate"
         >{{ translateStatus === 'pending' ? '翻訳中…' : '翻訳する' }}</button>
       </div>
+      <section class="translate-history">
+        <h2 class="translate-history-title">翻訳履歴</h2>
+        <p v-if="translateHistoryLoading && translateHistory.length === 0" class="meta"><span class="spinner"></span>読み込んでいます…</p>
+        <p v-else-if="translateHistory.length === 0" class="meta">まだ翻訳履歴がありません。</p>
+        <ul v-else class="translate-history-list">
+          <li v-for="h in translateHistory" :key="h.id">
+            <button type="button" class="translate-history-row" @click="applyHistoryEntry(h)">
+              <span class="th-original">{{ translateSnippet(h.original) }}</span>
+              <span class="th-translated">{{ h.translated ? translateSnippet(h.translated) : statusLabel(h.status) }}</span>
+              <span class="th-meta">
+                <span v-if="historyLangPair(h)">{{ historyLangPair(h) }}</span>
+                <span>{{ formatDateTime(h.created_at) }}</span>
+              </span>
+            </button>
+          </li>
+        </ul>
+      </section>
     </template>
 
     <template v-else>

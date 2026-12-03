@@ -266,13 +266,16 @@ describe('translate via direct Groq calls', () => {
       model: 'openai/gpt-oss-120b',
       messages: [{ role: 'user', content: buildTranslateRequest('直接呼び出しの確認です', { target: 'en' }) }],
     });
-    // The result is registered with ai-gas in the background
-    // (the module adds sessionToken / app / engine).
+    // The result is registered with ai-gas in the background, marked
+    // as a translation (kind) so it lands in the translate history
+    // rather than the chat list (the module adds sessionToken / app /
+    // engine).
     expect(groqFake.register).toHaveBeenCalledTimes(1);
     expect(groqFake.register.mock.calls[0][0]).toEqual({
       model: 'openai/gpt-oss-120b',
       prompt: buildTranslateRequest('直接呼び出しの確認です', { target: 'en' }),
       answer: 'Direct translation.',
+      kind: 'translate',
     });
   });
 
@@ -325,6 +328,150 @@ describe('translate via direct Groq calls', () => {
   });
 });
 
+describe('translate history section', () => {
+  const T1_PROMPT = buildTranslateRequest('おはようございます。', { source: 'ja', target: 'en' });
+  const T2_PROMPT = buildTranslateRequest('Hello, history.', { target: 'ja' });
+  const HISTORY_ITEMS = [
+    {
+      id: 'th1', status: 'replied', round: 1,
+      created_at: '2026-11-25T12:00:00.000Z', last_activity_at: '2026-11-25T12:05:00.000Z',
+      title: '', preview: T1_PROMPT,
+    },
+    {
+      id: 'th2', status: 'replied', round: 1,
+      created_at: '2026-11-24T12:00:00.000Z', last_activity_at: '2026-11-24T12:05:00.000Z',
+      title: '', preview: T2_PROMPT,
+    },
+  ];
+  const HISTORY_MESSAGES = {
+    th1: [
+      { round: 1, direction: 'out', text: T1_PROMPT, at: '2026-11-25T12:00:00.000Z' },
+      { round: 1, direction: 'in', text: 'Good morning.', at: '2026-11-25T12:05:00.000Z' },
+    ],
+    th2: [
+      { round: 1, direction: 'out', text: T2_PROMPT, at: '2026-11-24T12:00:00.000Z' },
+      { round: 1, direction: 'in', text: 'こんにちは、履歴。', at: '2026-11-24T12:05:00.000Z' },
+    ],
+  };
+
+  function mockHistoryLists(translateItems) {
+    listRequests.mockImplementation(async (token, opts) => {
+      if (opts && opts.kind === 'translate') return { ok: true, requests: translateItems };
+      return { ok: true, requests: [] };
+    });
+    result.mockImplementation(async (token, id) => ({
+      ok: true, id, status: 'replied', round: 1, title: '',
+      messages: HISTORY_MESSAGES[id] || [],
+    }));
+  }
+
+  it('fetches with kind=translate and renders original, translation, language pair and date', async () => {
+    mockHistoryLists(HISTORY_ITEMS);
+    await mountAndOpenPanel();
+
+    // The history fetch is separate from the main list fetch.
+    const kindCalls = listRequests.mock.calls.filter((c) => c[1] && c[1].kind === 'translate');
+    expect(kindCalls.length).toBeGreaterThanOrEqual(1);
+    expect(kindCalls[0][0]).toBe('dummy');
+
+    const rows = [...el.querySelectorAll('.translate-history-row')];
+    expect(rows).toHaveLength(2);
+    // Newest first (the order the API returned).
+    expect(rows[0].querySelector('.th-original').textContent).toContain('おはようございます。');
+    expect(rows[0].querySelector('.th-translated').textContent).toContain('Good morning.');
+    expect(rows[0].querySelector('.th-meta').textContent).toContain('日本語→英語');
+    expect(rows[0].querySelector('.th-meta').textContent).toContain('2026/11/25');
+    // Auto-detected source: the pair is filled from the text itself.
+    expect(rows[1].querySelector('.th-original').textContent).toContain('Hello, history.');
+    expect(rows[1].querySelector('.th-translated').textContent).toContain('こんにちは、履歴。');
+    expect(rows[1].querySelector('.th-meta').textContent).toContain('英語→日本語');
+  });
+
+  it('loads a clicked entry back into the panes without opening the thread view', async () => {
+    mockHistoryLists(HISTORY_ITEMS);
+    await mountAndOpenPanel();
+
+    const rows = [...el.querySelectorAll('.translate-history-row')];
+    rows[0].click();
+    await flush();
+
+    expect(el.querySelector('.translate-input').value).toBe('おはようございます。');
+    expect(el.querySelector('.translate-output').textContent).toContain('Good morning.');
+    expect(el.querySelector('.translate-source-select').value).toBe('ja');
+    expect(el.querySelector('.translate-target-select').value).toBe('en');
+    // Still on the translate screen: no chat bubbles, panel intact.
+    expect(el.querySelector('.bubble')).toBeNull();
+    expect(el.querySelector('.translate-input')).not.toBeNull();
+  });
+
+  it('keeps ordinary chats out of the history even when the backend returns everything (pre-kind backend)', async () => {
+    const mixed = [
+      {
+        id: 'c9', status: 'replied', round: 1,
+        created_at: '2026-11-25T13:00:00.000Z', last_activity_at: '2026-11-25T13:00:00.000Z',
+        title: '', preview: '普通の会話のプレビュー',
+      },
+      HISTORY_ITEMS[0],
+    ];
+    // Old backend: kind is ignored, the same full list comes back.
+    listRequests.mockImplementation(async () => ({ ok: true, requests: mixed }));
+    result.mockImplementation(async (token, id) => ({
+      ok: true, id, status: 'replied', round: 1, title: '',
+      messages: HISTORY_MESSAGES[id] || [],
+    }));
+    await mountAndOpenPanel();
+
+    const rows = [...el.querySelectorAll('.translate-history-row')];
+    expect(rows).toHaveLength(1);
+    expect(rows[0].querySelector('.th-original').textContent).toContain('おはようございます。');
+  });
+
+  it('shows the empty note before any translation exists', async () => {
+    await mountAndOpenPanel();
+    expect(el.querySelector('.translate-history')).not.toBeNull();
+    expect(el.querySelector('.translate-history').textContent).toContain('まだ翻訳履歴がありません');
+    expect(el.querySelector('.translate-history-row')).toBeNull();
+  });
+
+  it('adds the new translation to the history once the direct register lands', async () => {
+    let translateItems = [];
+    listRequests.mockImplementation(async (token, opts) => {
+      if (opts && opts.kind === 'translate') return { ok: true, requests: translateItems };
+      return { ok: true, requests: [] };
+    });
+    result.mockImplementation(async (token, id) => ({
+      ok: true, id, status: 'replied', round: 1, title: '',
+      messages: [
+        { round: 1, direction: 'out', text: buildTranslateRequest('履歴に増える原文です', { target: 'en' }), at: '2026-11-25T12:00:00.000Z' },
+        { round: 1, direction: 'in', text: 'Direct translation.', at: '2026-11-25T12:00:05.000Z' },
+      ],
+    }));
+    groqFake.chat.mockImplementation(async () => 'Direct translation.');
+    groqFake.register.mockImplementation(async () => {
+      translateItems = [{
+        id: 'r1', status: 'replied', round: 1,
+        created_at: '2026-11-25T12:00:00.000Z', last_activity_at: '2026-11-25T12:00:05.000Z',
+        title: '', preview: buildTranslateRequest('履歴に増える原文です', { target: 'en' }),
+      }];
+      return { ok: true, id: 'r1', status: 'replied' };
+    });
+    await mountAndOpenPanel();
+    expect(el.querySelector('.translate-history-row')).toBeNull();
+
+    setInput('履歴に増える原文です');
+    await flush();
+    el.querySelector('.translate-actions .primary-btn').click();
+    await flush();
+    await flush();
+
+    expect(el.querySelector('.translate-output').textContent).toContain('Direct translation.');
+    const rows = [...el.querySelectorAll('.translate-history-row')];
+    expect(rows).toHaveLength(1);
+    expect(rows[0].querySelector('.th-original').textContent).toContain('履歴に増える原文です');
+    expect(rows[0].querySelector('.th-translated').textContent).toContain('Direct translation.');
+  });
+});
+
 describe('translate requests in the chat history', () => {
   it('shows only the original text in the own bubble and the thread title', async () => {
     const original = '履歴に残る原文です';
@@ -360,6 +507,9 @@ describe('translate requests in the chat history', () => {
   });
 
   it('shows a model select while the engine is groq and sends the chosen model', async () => {
+    // The direct path is unavailable here, so the panel uses ask and
+    // the chosen model must ride along on it.
+    groqFake.chat.mockImplementation(async () => { throw new Error('groq_key_unavailable'); });
     ask.mockImplementation(async () => ({ ok: true, id: 't9', status: 'replied', engine: 'groq' }));
     result.mockImplementation(async () => ({
       ok: true, id: 't9', status: 'replied', round: 1, title: '',
@@ -394,7 +544,7 @@ describe('translate requests in the chat history', () => {
 
     expect(ask).toHaveBeenCalledTimes(1);
     expect(ask.mock.calls[0][2]).toBe('groq');
-    expect(ask.mock.calls[0][3]).toEqual({ model: 'openai/gpt-oss-20b' });
+    expect(ask.mock.calls[0][3]).toEqual({ model: 'openai/gpt-oss-20b', kind: 'translate' });
     expect(localStorage.getItem('ai:groq-model:v1')).toBe('openai/gpt-oss-20b');
   });
 });
