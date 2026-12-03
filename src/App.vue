@@ -11,6 +11,7 @@ import { threadIdFromPath, listPath, parseRoutePath, parseRouteQuery, buildRoute
 import { loadSeen, saveSeen, seedSeen, markSeen, pruneSeen, unreadIds } from './lib/seen.js';
 import { renderMarkdown } from './lib/markdown.js';
 import { buildReloadUrl, detectNewVersion } from './lib/versionCheck.js';
+import { saveDrafts, takeDrafts, clearDrafts } from './lib/draft.js';
 import {
   TRANSLATE_LANGS, TRANSLATE_SOURCE_AUTO, detectLang, translateLangLabel,
   buildTranslateRequest, extractOriginalText, isTranslateRequest,
@@ -434,6 +435,7 @@ function handleAuthFailure(e) {
 
 function signOut() {
   clearSession();
+  clearDrafts();
   session.value = null;
   resetGroqClient();
   view.value = 'translate';
@@ -597,9 +599,41 @@ async function maybeCheckForNewVersion() {
 }
 
 // その場で最新版へ読み直す。クエリに時刻を付けて遷移し、
-// キャッシュに残った古い HTML を確実に避ける。
+// キャッシュに残った古い HTML を確実に避ける。再読み込みで
+// 入力中の文が消えないよう、先に下書きを退避する (lib/draft.js)。
 function applyAppUpdate() {
+  stashDrafts();
   window.location.replace(buildReloadUrl());
+}
+
+// 入力中の下書き (翻訳の原文・会話の入力文) を sessionStorage へ
+// 退避する。再読み込み (新版バナーの更新・通常の再読み込み) の
+// 直前に呼び、起動時に restoreDrafts で一度だけ戻す。言語・
+// エンジン・モデルは URL にあるため退避の対象にしない。
+function stashDrafts() {
+  saveDrafts({
+    translateInput: translateInput.value,
+    draft: draft.value,
+    path: window.location.pathname,
+  });
+}
+
+// 退避済みの下書きを復元する。退避したときと同じパスでの
+// 再読み込みのときだけ戻し (退避データは取り出し時点で消える)、
+// 退避が無ければ何もしない (通常起動で前回の文は出ない)。
+function restoreDrafts() {
+  const saved = takeDrafts();
+  if (!saved) return;
+  if (saved.path && saved.path !== window.location.pathname) return;
+  if (saved.translateInput) translateInput.value = saved.translateInput;
+  if (saved.draft) draft.value = saved.draft;
+}
+
+// 通常の再読み込みでも下書きが戻るよう、ページを離れる直前に
+// 退避する。送信が完了した文は入力欄が空になっているため、
+// 退避側も空で上書きされ (キーが消え) 残らない。
+function onBeforeUnload() {
+  stashDrafts();
 }
 
 // しばらく裏に回って戻ってきたら、その場で背景更新する (reader と
@@ -1188,8 +1222,10 @@ function onAttachmentError(e) {
 }
 
 onMounted(async () => {
+  restoreDrafts();
   maybeCheckForNewVersion();
   window.addEventListener('popstate', onPopState);
+  window.addEventListener('beforeunload', onBeforeUnload);
   document.addEventListener('visibilitychange', onVisibilityChange);
   const initialId = routeThreadId();
   const initialRoute = readRoute();
@@ -1218,6 +1254,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('popstate', onPopState);
+  window.removeEventListener('beforeunload', onBeforeUnload);
   document.removeEventListener('visibilitychange', onVisibilityChange);
   stopPolling();
   stopListPolling();
