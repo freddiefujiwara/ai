@@ -963,6 +963,22 @@ button.ghost.active {
   gap: 10px;
 }
 
+/* 履歴の行は一覧 (.request-item) と同じ並び: 行ボタン + 削除ボタン。
+   削除の確認中は .delete-confirm が行いっぱいに展開する。 */
+.translate-history-item {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.translate-history-item .translate-history-row {
+  flex: 1;
+  width: auto;
+  /* .request-item .request-row と同じ理由: flex item の自動最小
+     サイズで長い原文・訳文がはみ出さないよう、縮められるようにする。 */
+  min-width: 0;
+}
+
 .translate-history-row {
   width: 100%;
   text-align: left;

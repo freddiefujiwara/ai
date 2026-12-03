@@ -140,6 +140,12 @@ let translateTimer = null;
 // 返すため、ここでは翻訳だけを別に持つ。
 const translateHistory = ref([]);
 const translateHistoryLoading = ref(false);
+const translateHistoryError = ref('');
+// 翻訳履歴側の削除済みIDの墓標 (一覧側の deletedIds と同じ仕組み)。
+// 削除前に始まった履歴の再取得が古い応答で完了しても、消した
+// 翻訳が復活しないようにする。サーバーの履歴一覧から消えたことが
+// 確認できたIDは、その時点で墓標を外す。
+const deletedHistoryIds = ref(new Set());
 let translateHistoryInFlight = null;
 const TRANSLATE_HISTORY_LIMIT = 20;
 // 入れ替え用: 自動判定で最後に検出できた原文言語。検出できない
@@ -857,7 +863,17 @@ async function loadTranslateHistory() {
   const run = (async () => {
     try {
       const data = await listRequests(session.value.token, { kind: 'translate' });
-      const items = normalizeRequests(data.requests)
+      const server = normalizeRequests(data.requests);
+      let visible = server;
+      if (deletedHistoryIds.value.size > 0) {
+        // 墓標がある間は、サーバーがまだ返している (=削除前の古い
+        // 応答の可能性がある) IDだけを除外して表示する (一覧側の
+        // applyList と同じ流儀)。
+        const serverIds = new Set(server.map((r) => r.id));
+        deletedHistoryIds.value = new Set([...deletedHistoryIds.value].filter((id) => serverIds.has(id)));
+        visible = server.filter((r) => !deletedHistoryIds.value.has(r.id));
+      }
+      const items = visible
         .filter((r) => isTranslateRequest(r.preview))
         .slice(0, TRANSLATE_HISTORY_LIMIT);
       const entries = await Promise.all(items.map(async (item) => {
@@ -1154,6 +1170,10 @@ function askDeleteFromList(r) {
   confirmDeleteId.value = r.id;
 }
 
+function askDeleteFromHistory(h) {
+  confirmDeleteId.value = h.id;
+}
+
 function askDeleteCurrent() {
   if (currentId.value) confirmDeleteId.value = currentId.value;
 }
@@ -1167,7 +1187,9 @@ function cancelDelete() {
 // 待たないので、成功した瞬間に一覧から消える (reader と同じ)。
 function applyDeletedLocally(id) {
   deletedIds.value = new Set([...deletedIds.value, id]);
+  deletedHistoryIds.value = new Set([...deletedHistoryIds.value, id]);
   requests.value = requests.value.filter((r) => r.id !== id);
+  translateHistory.value = translateHistory.value.filter((h) => h.id !== id);
   if (seenMap.value && seenMap.value[id]) {
     const next = { ...seenMap.value };
     delete next[id];
@@ -1184,11 +1206,19 @@ function applyDeletedLocally(id) {
   }
 }
 
+// 削除のエラーを、表示中の画面のエラー欄に出す (一覧・詳細・翻訳)。
+function showDeleteError(message) {
+  if (view.value === 'thread') threadError.value = message;
+  else if (view.value === 'translate') translateHistoryError.value = message;
+  else listError.value = message;
+}
+
 async function doDelete(id) {
   if (deletingId.value || !session.value || !id) return;
   deletingId.value = id;
   threadError.value = '';
   listError.value = '';
+  translateHistoryError.value = '';
   try {
     await deleteRequest(session.value.token, id);
     applyDeletedLocally(id);
@@ -1199,13 +1229,11 @@ async function doDelete(id) {
       // (reader の not_found の流儀)。
       const wasThreadTarget = view.value === 'thread' && id === currentId.value;
       applyDeletedLocally(id);
-      if (wasThreadTarget || view.value === 'list') listError.value = 'その会話は既に削除されています。';
-      else threadError.value = 'その会話は既に削除されています。';
+      if (wasThreadTarget) listError.value = 'その会話は既に削除されています。';
+      else showDeleteError('その会話は既に削除されています。');
     } else {
       // 確認は開いたままにして、その場で再試行できるようにする。
-      const msg = '削除できませんでした。もう一度お試しください。';
-      if (view.value === 'thread') threadError.value = msg;
-      else listError.value = msg;
+      showDeleteError('削除できませんでした。もう一度お試しください。');
     }
   } finally {
     deletingId.value = null;
@@ -1401,18 +1429,29 @@ onBeforeUnmount(() => {
       </div>
       <section class="translate-history">
         <h2 class="translate-history-title">翻訳履歴</h2>
+        <p v-if="translateHistoryError" class="error">{{ translateHistoryError }}</p>
         <p v-if="translateHistoryLoading && translateHistory.length === 0" class="meta"><span class="spinner"></span>読み込んでいます…</p>
         <p v-else-if="translateHistory.length === 0" class="meta">まだ翻訳履歴がありません。</p>
         <ul v-else class="translate-history-list">
-          <li v-for="h in translateHistory" :key="h.id">
-            <button type="button" class="translate-history-row" @click="applyHistoryEntry(h)">
-              <span class="th-original">{{ translateSnippet(h.original) }}</span>
-              <span class="th-translated">{{ h.translated ? translateSnippet(h.translated) : statusLabel(h.status) }}</span>
-              <span class="th-meta">
-                <span v-if="historyLangPair(h)">{{ historyLangPair(h) }}</span>
-                <span>{{ formatDateTime(h.created_at) }}</span>
-              </span>
-            </button>
+          <li v-for="h in translateHistory" :key="h.id" class="translate-history-item">
+            <div v-if="confirmDeleteId === h.id" class="delete-confirm">
+              <p>この会話を削除しますか？メッセージもすべて削除されます。</p>
+              <div class="delete-confirm-actions">
+                <button class="danger-btn" type="button" :disabled="deletingId === h.id" @click="doDelete(h.id)">{{ deletingId === h.id ? '削除中...' : '本当に削除' }}</button>
+                <button class="ghost-btn" type="button" :disabled="deletingId === h.id" @click="cancelDelete">キャンセル</button>
+              </div>
+            </div>
+            <template v-else>
+              <button type="button" class="translate-history-row" @click="applyHistoryEntry(h)">
+                <span class="th-original">{{ translateSnippet(h.original) }}</span>
+                <span class="th-translated">{{ h.translated ? translateSnippet(h.translated) : statusLabel(h.status) }}</span>
+                <span class="th-meta">
+                  <span v-if="historyLangPair(h)">{{ historyLangPair(h) }}</span>
+                  <span>{{ formatDateTime(h.created_at) }}</span>
+                </span>
+              </button>
+              <button class="danger-btn" type="button" @click="askDeleteFromHistory(h)">削除</button>
+            </template>
           </li>
         </ul>
       </section>
