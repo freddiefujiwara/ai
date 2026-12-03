@@ -177,6 +177,13 @@ const editingTitle = ref(false);
 const titleDraft = ref('');
 const savingTitle = ref(false);
 let pollTimer = null;
+let pollIntervalMs = 0;
+// 会話のポーリング間隔: 返信待ち (pending) は5秒、タイムアウト後は
+// 60秒の低頻度。バックエンドはタイムアウト後も24時間は返信を
+// 回収し続けるので、画面を開いている間だけ取り直し、返信が
+// 届いたら (replied) 通常表示へ切り替える。
+const PENDING_POLL_MS = 5000;
+const TIMEOUT_POLL_MS = 60_000;
 // 一覧の背景更新 (reader と同じ流儀): 一覧を表示している間は
 // 60秒間隔で裏で取り直し、しばらく裏に回って戻ってきたときも
 // (60秒を超えていたら) その場で取り直す。どちらも画面を
@@ -771,8 +778,7 @@ async function refreshThread({ replace = false } = {}) {
       seenMap.value = markSeen(seenMap.value || {}, currentId.value, data.round);
       saveSeen(seenMap.value);
     }
-    if (shouldPoll(data.status)) startPolling();
-    else stopPolling();
+    syncThreadPolling(data.status);
     return { ok: true, notFound: false };
   } catch (e) {
     if (handleAuthFailure(e)) return { ok: false, notFound: false };
@@ -781,9 +787,22 @@ async function refreshThread({ replace = false } = {}) {
   }
 }
 
-function startPolling() {
-  if (pollTimer) return;
-  pollTimer = setInterval(refreshThread, 5000);
+// 状態に応じてポーリング間隔を切り替える。pending は5秒、
+// timeout は60秒、それ以外 (replied 等) は止める。同じ間隔で
+// 動いていれば張り直さない。画面を離れるときの stopPolling は
+// どちらの間隔のタイマーも止める。
+function syncThreadPolling(status) {
+  const ms = status === 'pending' ? PENDING_POLL_MS
+    : status === 'timeout' ? TIMEOUT_POLL_MS
+    : 0;
+  if (ms === 0) {
+    stopPolling();
+    return;
+  }
+  if (pollTimer && pollIntervalMs === ms) return;
+  stopPolling();
+  pollIntervalMs = ms;
+  pollTimer = setInterval(refreshThread, ms);
 }
 
 function stopPolling() {
@@ -791,6 +810,7 @@ function stopPolling() {
     clearInterval(pollTimer);
     pollTimer = null;
   }
+  pollIntervalMs = 0;
 }
 
 // ---- 翻訳パネル ----
@@ -1514,7 +1534,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <p v-if="isPending && !threadLoading" class="pending-note"><span class="spinner"></span>返信を待っています（目安1〜2分、最大10分）</p>
-      <p v-if="currentStatus === 'timeout' && !threadLoading" class="error">10分経っても返信がありませんでした。続きを送ると再開できます。</p>
+      <p v-if="currentStatus === 'timeout' && !threadLoading" class="error">返信がまだ届いていません。届き次第、ここに表示されます。</p>
       <div v-if="!currentId" class="engine-toggle" role="group" aria-label="相手のAIを選ぶ">
         <button
           type="button"
