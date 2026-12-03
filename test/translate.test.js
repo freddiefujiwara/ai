@@ -9,6 +9,8 @@ import {
   buildTranslateRequest,
   isTranslateRequest,
   extractOriginalText,
+  parseTranslateRequest,
+  translateSnippet,
 } from '../src/lib/translate.js';
 
 describe('translate languages', () => {
@@ -88,5 +90,46 @@ describe('extractOriginalText', () => {
   it('keeps a marker-only text as-is when there is no body separator', () => {
     const text = `${TRANSLATE_MARKER}区切りの無い文`;
     expect(extractOriginalText(text)).toBe(text);
+  });
+});
+
+describe('parseTranslateRequest', () => {
+  it('reads the language pair and the original out of a fixed-source request', () => {
+    const req = buildTranslateRequest('これはテストです。', { source: 'ja', target: 'zh' });
+    expect(parseTranslateRequest(req)).toEqual({
+      source: 'ja', target: 'zh', original: 'これはテストです。',
+    });
+    const req2 = buildTranslateRequest('Hello.', { source: 'en', target: 'ja' });
+    expect(parseTranslateRequest(req2)).toEqual({
+      source: 'en', target: 'ja', original: 'Hello.',
+    });
+  });
+
+  it('reports an auto source as TRANSLATE_SOURCE_AUTO', () => {
+    const req = buildTranslateRequest('Hello, world.', { target: 'ja' });
+    const parsed = parseTranslateRequest(req);
+    expect(parsed.source).toBe(TRANSLATE_SOURCE_AUTO);
+    expect(parsed.target).toBe('ja');
+    expect(parsed.original).toBe('Hello, world.');
+  });
+
+  it('returns null for non-translate text and for a marker without a known instruction', () => {
+    expect(parseTranslateRequest('普通の依頼文です')).toBeNull();
+    expect(parseTranslateRequest(null)).toBeNull();
+    expect(parseTranslateRequest(`${TRANSLATE_MARKER}想定外の指示文です\n\n本文`)).toBeNull();
+  });
+});
+
+describe('translateSnippet', () => {
+  it('flattens whitespace and keeps short text as-is', () => {
+    expect(translateSnippet('一行目\n二行目   続き')).toBe('一行目 二行目 続き');
+    expect(translateSnippet('')).toBe('');
+    expect(translateSnippet(null)).toBe('');
+  });
+
+  it('truncates long text with an ellipsis', () => {
+    const long = 'あ'.repeat(100);
+    const snip = translateSnippet(long, 10);
+    expect(snip).toBe(`${'あ'.repeat(10)}…`);
   });
 });

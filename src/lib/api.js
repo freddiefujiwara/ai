@@ -55,13 +55,17 @@ export function exchangeSession(idToken, opts) {
 // サーバー側の既定 (Muse) になるので、groq のときだけ送る。
 // opts.model は Groq のモデル指定 (許可リスト内のみサーバーが採用し、
 // それ以外はサーバー側の既定に倒れる)。groq の ask のときだけ送る。
+// opts.kind は会話の種別 ('translate' 等)。サーバーが種別を保存する
+// 版でのみ意味を持ち、旧バックエンドは無視する (後方互換)。翻訳の
+// 依頼では呼び出し側が 'translate' を渡し、通常の会話では渡さない。
 export function ask(sessionToken, prompt, engine, opts = {}) {
-  const { model, ...rest } = opts || {};
+  const { model, kind, ...rest } = opts || {};
   const body = { action: 'ask', sessionToken, prompt };
   if (engine === 'groq') {
     body.engine = 'groq';
     if (model) body.model = model;
   }
+  if (kind) body.kind = kind;
   return postJson(body, rest);
 }
 
@@ -91,6 +95,12 @@ export function result(sessionToken, id, opts) {
 }
 
 // 会話の一覧 (新しい順)。-> { ok, requests: [{id, status, round, ...}] }
-export function listRequests(sessionToken, opts) {
-  return getJson({ action: 'list', sessionToken }, opts);
+// opts.kind を渡すと種別で絞る (例: 'translate')。新バックエンドは
+// 未指定では通常の会話 (chat) だけを返し、種別指定ではその種別だけを
+// 返す。旧バックエンドは kind を無視して従来どおり全件を返す。
+export function listRequests(sessionToken, opts = {}) {
+  const { kind, ...rest } = opts || {};
+  const params = { action: 'list', sessionToken };
+  if (kind) params.kind = kind;
+  return getJson(params, rest);
 }

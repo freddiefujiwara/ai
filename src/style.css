@@ -943,6 +943,63 @@ button.ghost.active {
   justify-content: flex-end;
 }
 
+/* 翻訳履歴: 翻訳パネルの下に、これまでの翻訳を新しい順に並べる。
+   行を選ぶと原文と訳文がペインに戻る (会話画面へは行かない)。 */
+.translate-history {
+  margin-top: 28px;
+}
+
+.translate-history-title {
+  font-size: 1rem;
+  margin: 0 0 10px;
+}
+
+.translate-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.translate-history-row {
+  width: 100%;
+  text-align: left;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  padding: 12px 16px;
+  font: inherit;
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  box-sizing: border-box;
+}
+
+.th-original {
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.th-translated {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.th-meta {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
 .composer {
   display: flex;
   gap: 8px;
