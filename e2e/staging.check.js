@@ -702,6 +702,9 @@ test("ai staging header refresh matches reader layout and background behavior", 
     const json = (obj) =>
       route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(obj) });
     if (action === "list") {
+      // The translate panel's history fetch (kind=translate) is a
+      // separate sequence from the main list counted below.
+      if (url.searchParams.get("kind")) return json({ ok: true, requests: [] });
       listCalls += 1;
       // Calls 1-2 are the mount fetch and the tab navigation to
       // the list; the gate holds the manual refresh (call 3).
