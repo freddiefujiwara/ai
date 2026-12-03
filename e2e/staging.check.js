@@ -1273,3 +1273,94 @@ test("ai staging translate history: listed under the panel, excluded from the ch
   await expect(page.locator(".req-title")).toContainText("履歴とは別の普通の会話");
   await expect(page.locator(".request-list")).not.toContainText("おはようございます");
 });
+
+// Translate history: translations live under the translate screen,
+// not in the chat list. The mocked backend answers list by kind:
+// no kind -> chat conversations only, kind=translate -> translations.
+// Clicking a history row loads the pair back into the panes.
+test("ai staging translate history: listed under the panel, excluded from the chat list, row restores the panes", async ({ page }) => {
+  const prompt = "【翻訳依頼】次の日本語の文章を英語に翻訳してください。訳文のみを返してください。\n\nおはようございます。";
+  const chatReq = {
+    id: "hist-chat-1", status: "replied", round: 1,
+    created_at: "2026-11-25T02:00:00.000Z", last_activity_at: "2026-11-25T02:05:00.000Z",
+    title: "", preview: "履歴とは別の普通の会話",
+  };
+  const translateReq = {
+    id: "hist-tr-1", status: "replied", round: 1,
+    created_at: "2026-11-25T12:00:00.000Z", last_activity_at: "2026-11-25T12:05:00.000Z",
+    title: "", preview: prompt,
+  };
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "ai:session:v1:staging",
+      JSON.stringify({ token: "e2e-dummy-session", role: "owner", expiresAt: "2999-01-01T00:00:00.000Z" }),
+    );
+    if (localStorage.getItem("ai:seen:v1:staging") === null) {
+      localStorage.setItem("ai:seen:v1:staging", "{}");
+    }
+  });
+  await page.route(/script\.google\.com\/macros\//, async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    let action = url.searchParams.get("action");
+    if (req.method() === "POST") {
+      try {
+        action = JSON.parse(req.postData() || "{}").action;
+      } catch {
+        // keep the GET-derived action
+      }
+    }
+    const json = (obj) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(obj) });
+    if (action === "list") {
+      return json({ ok: true, requests: url.searchParams.get("kind") === "translate" ? [translateReq] : [chatReq] });
+    }
+    if (action === "result") {
+      const id = url.searchParams.get("id");
+      if (id === "hist-tr-1") {
+        return json({
+          ok: true, id, status: "replied", round: 1, title: "",
+          messages: [
+            { round: 1, direction: "out", text: prompt, at: "2026-11-25T12:00:00.000Z" },
+            { round: 1, direction: "in", text: "Good morning.", at: "2026-11-25T12:05:00.000Z" },
+          ],
+        });
+      }
+      return json({
+        ok: true, id, status: "replied", round: 1, title: "",
+        messages: [
+          { round: 1, direction: "out", text: "履歴とは別の普通の会話", at: "2026-11-25T02:00:00.000Z" },
+          { round: 1, direction: "in", text: "普通の返信です", at: "2026-11-25T02:05:00.000Z" },
+        ],
+      });
+    }
+    return json({ ok: false, error: "unknown action" });
+  });
+
+  const resp = await page.goto("/ai/staging/");
+  expect(resp.status()).toBe(200);
+
+  // The history section sits under the translate panel and shows the
+  // original, the translation and the language pair.
+  const row = page.locator(".translate-history-row");
+  await expect(row).toHaveCount(1);
+  await expect(row.locator(".th-original")).toContainText("おはようございます。");
+  await expect(row.locator(".th-translated")).toContainText("Good morning.");
+  await expect(row.locator(".th-meta")).toContainText("日本語→英語");
+
+  // Clicking the row restores both panes and the language pair,
+  // staying on the translate screen.
+  await row.click();
+  await expect(page.locator(".translate-input")).toHaveValue("おはようございます。");
+  await expect(page.locator(".translate-output")).toContainText("Good morning.");
+  await expect(page.locator(".translate-source-select")).toHaveValue("ja");
+  await expect(page.locator(".translate-target-select")).toHaveValue("en");
+  await expect(page.locator(".bubble")).toHaveCount(0);
+
+  // The chat list holds only the ordinary conversation: the
+  // translation does not appear there.
+  await page.getByRole("tab", { name: "一覧" }).click();
+  await expect(page.locator(".request-item")).toHaveCount(1);
+  await expect(page.locator(".req-title")).toContainText("履歴とは別の普通の会話");
+  await expect(page.locator(".request-list")).not.toContainText("おはようございます");
+});
