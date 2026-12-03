@@ -11,6 +11,14 @@ vi.mock('../src/lib/api.js', () => ({
   deleteRequest: vi.fn(),
 }));
 
+const groqFake = vi.hoisted(() => ({ chat: vi.fn(), register: vi.fn(), clients: [] }));
+vi.mock('../src/lib/groq-direct.js', () => ({
+  createGroqDirectClient: vi.fn((opts) => {
+    groqFake.clients.push(opts);
+    return { chat: groqFake.chat, register: groqFake.register };
+  }),
+}));
+
 import App from '../src/App.vue';
 import { listRequests, ask, result } from '../src/lib/api.js';
 import { buildTranslateRequest } from '../src/lib/translate.js';
@@ -229,6 +237,91 @@ describe('translate panel', () => {
     el.querySelector('.translate-actions .primary-btn').click();
     await flush();
     expect(el.querySelector('.translate-output').textContent).toContain('10分経っても返信がありませんでした');
+  });
+});
+
+describe('translate via direct Groq calls', () => {
+  it('shows the direct answer at once and registers it in the background, without the ask flow', async () => {
+    groqFake.chat.mockImplementation(async () => 'Direct translation.');
+    groqFake.register.mockImplementation(async () => ({ ok: true, id: 'r1', status: 'replied' }));
+    await mountAndOpenPanel();
+    setInput('直接呼び出しの確認です');
+    await flush();
+
+    el.querySelector('.translate-actions .primary-btn').click();
+    await flush();
+
+    const output = el.querySelector('.translate-output');
+    expect(output.textContent).toContain('Direct translation.');
+    expect(output.textContent).not.toContain('翻訳中');
+    // No ask flow and no result round-trip on the direct path.
+    expect(ask).not.toHaveBeenCalled();
+    expect(result).not.toHaveBeenCalled();
+    // The client is built for this app, against the configured API.
+    expect(groqFake.clients.length).toBeGreaterThan(0);
+    expect(groqFake.clients[0].app).toBe('ai');
+    expect(groqFake.clients[0].sessionToken).toBe('dummy');
+    expect(groqFake.chat).toHaveBeenCalledTimes(1);
+    expect(groqFake.chat.mock.calls[0][0]).toEqual({
+      model: 'openai/gpt-oss-120b',
+      messages: [{ role: 'user', content: buildTranslateRequest('直接呼び出しの確認です', { target: 'en' }) }],
+    });
+    // The result is registered with ai-gas in the background
+    // (the module adds sessionToken / app / engine).
+    expect(groqFake.register).toHaveBeenCalledTimes(1);
+    expect(groqFake.register.mock.calls[0][0]).toEqual({
+      model: 'openai/gpt-oss-120b',
+      prompt: buildTranslateRequest('直接呼び出しの確認です', { target: 'en' }),
+      answer: 'Direct translation.',
+    });
+  });
+
+  it('keeps the translation on screen even when register fails', async () => {
+    groqFake.chat.mockImplementation(async () => 'Kept translation.');
+    groqFake.register.mockImplementation(async () => { throw new Error('HTTP 500'); });
+    await mountAndOpenPanel();
+    setInput('登録が失敗するケースです');
+    await flush();
+    el.querySelector('.translate-actions .primary-btn').click();
+    await flush();
+    expect(el.querySelector('.translate-output').textContent).toContain('Kept translation.');
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('falls back to the ask flow when the direct call fails', async () => {
+    groqFake.chat.mockImplementation(async () => { throw new Error('groq HTTP 429'); });
+    ask.mockImplementation(async () => ({ ok: true, id: 't5', status: 'replied', engine: 'groq' }));
+    result.mockImplementation(async () => ({
+      ok: true, id: 't5', status: 'replied', round: 1, title: '',
+      messages: [
+        { round: 1, direction: 'out', text: 'x', at: '2026-11-25T01:00:00.000Z' },
+        { round: 1, direction: 'in', text: 'Fallback translation.', at: '2026-11-25T01:00:05.000Z' },
+      ],
+    }));
+    await mountAndOpenPanel();
+    setInput('フォールバックの確認です');
+    await flush();
+    el.querySelector('.translate-actions .primary-btn').click();
+    await flush();
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(groqFake.register).not.toHaveBeenCalled();
+    expect(el.querySelector('.translate-output').textContent).toContain('Fallback translation.');
+  });
+
+  it('falls back to ask and shows its answer at once when the direct path is unavailable', async () => {
+    groqFake.chat.mockImplementation(async () => { throw new Error('groq_key_unavailable'); });
+    ask.mockImplementation(async () => ({
+      ok: true, id: 't6', status: 'replied', engine: 'groq', answer: 'Answer from ask.',
+    }));
+    await mountAndOpenPanel();
+    setInput('鍵が取れないケースです');
+    await flush();
+    el.querySelector('.translate-actions .primary-btn').click();
+    await flush();
+    expect(ask).toHaveBeenCalledTimes(1);
+    // The ask response carries the answer, so no result round-trip either.
+    expect(result).not.toHaveBeenCalled();
+    expect(el.querySelector('.translate-output').textContent).toContain('Answer from ask.');
   });
 });
 

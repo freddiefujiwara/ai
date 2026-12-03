@@ -1,8 +1,9 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
-import { GOOGLE_CLIENT_ID } from './config.js';
+import { GOOGLE_CLIENT_ID, API_URL } from './config.js';
 import { loadSession, saveSession, clearSession } from './lib/session.js';
 import { exchangeSession, ask, answer, result, listRequests, rename, deleteRequest } from './lib/api.js';
+import { createGroqDirectClient } from './lib/groq-direct.js';
 import { normalizeRequests, mergeMessages, threadTitle, statusLabel, shouldPoll, formatDateTime, displayTitle, normalizeEngine, engineLabel } from './lib/chat.js';
 import { loadEnginePref, saveEnginePref } from './lib/engine.js';
 import { GROQ_MODELS, loadGroqModelPref, saveGroqModelPref } from './lib/model.js';
@@ -22,6 +23,40 @@ const BASE_URL = import.meta.env.BASE_URL;
 const appBase = listPath(BASE_URL);
 
 const session = ref(null);
+// Groq 直接呼び出しのクライアント (lib/groq-direct.js)。鍵の
+// 取得・メモリ保持はモジュール側が担う。セッショントークンに
+// 紐づくため、トークンが変わったら作り直す。
+let groqClient = null;
+let groqClientToken = null;
+
+function groqDirectClient() {
+  const token = session.value?.token;
+  if (!token) return null;
+  if (!groqClient || groqClientToken !== token) {
+    groqClient = createGroqDirectClient({ apiUrl: API_URL, sessionToken: token, app: 'ai' });
+    groqClientToken = token;
+  }
+  return groqClient;
+}
+
+function resetGroqClient() {
+  groqClient = null;
+  groqClientToken = null;
+}
+
+// 手元にある会話のやり取りを Groq の messages 形式 (文脈) に
+// 変換し、新しい送信文を最後に足す。'out' = 利用者 (user)、
+// 'in' = AI の返信 (assistant)。messages は script の後半で
+// 定義されるが、呼ばれるのは実行時なので問題ない。
+function groqContextMessages(newText) {
+  const out = [];
+  for (const m of messages.value) {
+    if (!m || typeof m.text !== 'string' || !m.text) continue;
+    out.push({ role: m.direction === 'in' ? 'assistant' : 'user', content: m.text });
+  }
+  out.push({ role: 'user', content: newText });
+  return out;
+}
 const signingIn = ref(false);
 const googleScriptError = ref(false);
 const bootError = ref('');
@@ -83,8 +118,10 @@ function onGroqModelChange(event) {
 const composerPlaceholder = computed(() =>
   effectiveEngine.value === 'groq' ? 'Groqへの質問を書く（即時応答）' : 'Claudeへの依頼を書く');
 // 翻訳パネル (DeepL 式の専用画面)。原文・訳先・訳文と実行状態を
-// ここに持ち、実行は通常の ask + result ポーリングで裏の会話に
-// 流す (会話履歴には通常会話として残る)。エンジンはチャット側の
+// ここに持ち、Groq のときはブラウザから Groq を直接呼んで即時に
+// 表示し、裏で ai-gas に登録して会話履歴に残す (直接経路が使え
+// ない場合は従来の ask + result ポーリングにフォールバック)。
+// エンジンはチャット側の
 // 既定 (Muse) とは独立に、翻訳では Groq を既定にする (即時応答
 // が向くため)。切り替えはパネル内のエンジン切替で行う。
 const translateEngine = ref('groq');
@@ -375,6 +412,7 @@ function handleAuthFailure(e) {
   if (e && e.message === 'unauthorized') {
     clearSession();
     session.value = null;
+    resetGroqClient();
     view.value = 'translate';
     stopPolling();
     bootError.value = 'ログインの有効期限が切れました。もう一度ログインしてください。';
@@ -387,6 +425,7 @@ function handleAuthFailure(e) {
 function signOut() {
   clearSession();
   session.value = null;
+  resetGroqClient();
   view.value = 'translate';
   currentId.value = null;
   currentTitle.value = '';
@@ -663,14 +702,19 @@ async function onPopState() {
 
 // 戻り値で成否を返す (openThread が「会話が無い」を判別するため)。
 // それ以外の呼び出し元 (送信後・ポーリング) は従来どおり無視する。
-async function refreshThread() {
+// replace=true は「手元の楽観表示をサーバー側の内容で揃え直す」用
+// (直接 Groq 経路の登録後)。通常のマージでは、手元だけにある
+// 楽観表示のタイムスタンプ違いが二重表示になるため用意した。
+async function refreshThread({ replace = false } = {}) {
   if (!session.value || !currentId.value) return { ok: false, notFound: false };
   try {
     const data = await result(session.value.token, currentId.value);
     currentStatus.value = data.status;
     if (typeof data.engine === 'string') currentEngine.value = normalizeEngine(data.engine);
     if (typeof data.title === 'string') currentTitle.value = data.title;
-    messages.value = mergeMessages(messages.value, data.messages);
+    messages.value = replace
+      ? mergeMessages([], data.messages)
+      : mergeMessages(messages.value, data.messages);
     // 開いている会話の返信は見た扱いにする (詳細側のポーリングで
     // 届いた返信も、一覧へ戻ったときに未読にならないように)。
     if (data.status === 'replied') {
@@ -758,18 +802,51 @@ async function fetchTranslateOnce() {
   }
 }
 
+// 翻訳の Groq 直接経路: ブラウザから Groq を直接呼び、訳文を
+// 即時に表示する。履歴への登録 (register) は裏で行い、成否は
+// 表示をブロックしない (失敗しても訳文は表示したまま)。
+// 鍵が取れない・直接呼び出しが失敗したら false を返し、
+// 呼び出し側が従来の ask フローへフォールバックする。
+async function tryDirectTranslate(prompt) {
+  const client = groqDirectClient();
+  if (!client) return false;
+  let answerText;
+  try {
+    answerText = await client.chat({
+      model: groqModel.value,
+      messages: [{ role: 'user', content: prompt }],
+    });
+  } catch {
+    return false;
+  }
+  if (typeof answerText !== 'string' || !answerText) return false;
+  translateOutput.value = answerText;
+  translateStatus.value = 'replied';
+  saveGroqModelPref(groqModel.value);
+  try {
+    const reg = client.register({ model: groqModel.value, prompt, answer: answerText });
+    if (reg && typeof reg.catch === 'function') reg.catch(() => {});
+  } catch {
+    // 登録の失敗は表示に影響させない。
+  }
+  return true;
+}
+
 async function runTranslate() {
   const text = translateInput.value.trim();
   if (!text || translateStatus.value === 'pending' || !session.value) return;
   stopTranslatePolling();
   translateOutput.value = '';
   translateStatus.value = 'pending';
+  const prompt = buildTranslateRequest(text, {
+    source: translateSource.value,
+    target: translateTarget.value,
+  });
+  // Groq のときは、まずブラウザから直接呼ぶ経路を試す。
+  if (translateEngine.value === 'groq' && await tryDirectTranslate(prompt)) return;
+  let data;
   try {
-    const prompt = buildTranslateRequest(text, {
-      source: translateSource.value,
-      target: translateTarget.value,
-    });
-    const data = await ask(
+    data = await ask(
       session.value.token, prompt, translateEngine.value,
       translateEngine.value === 'groq' ? { model: groqModel.value } : undefined,
     );
@@ -777,6 +854,13 @@ async function runTranslate() {
     translateId = data.id;
   } catch (e) {
     if (!handleAuthFailure(e)) translateStatus.value = 'error';
+    return;
+  }
+  // 新しいバックエンドは Groq の回答文を ask の応答自体に含める。
+  // その場合は result を取りに行かず、即時に訳文として表示する。
+  if (typeof data.answer === 'string' && data.answer) {
+    translateOutput.value = data.answer;
+    translateStatus.value = 'replied';
     return;
   }
   // Groq は即時に返ることもあるので、まず1回取りに行く。
@@ -787,12 +871,83 @@ async function runTranslate() {
   }
 }
 
+// 次の往復番号 (手元にある最大の round + 1)。
+function nextRound() {
+  return messages.value.reduce((mx, m) => Math.max(mx, Number(m.round) || 0), 0) + 1;
+}
+
+// 送信文と回答文を、その場の表示用に手元へ足す (楽観表示)。
+// サーバー側の内容との揃え直しは refreshThread({replace:true})
+// が担う。
+function appendLocalExchange(text, answerText, round) {
+  const at = new Date().toISOString();
+  messages.value = mergeMessages(messages.value, [
+    { round, direction: 'out', text, at },
+    { round, direction: 'in', text: answerText, at },
+  ]);
+}
+
+// 会話の Groq 直接経路: ブラウザから Groq を直接呼び、回答を
+// 即時に表示する。文脈として、手元にある過去のやり取りを
+// Groq の messages に含める。履歴への登録 (register) は裏で
+// 行い、新規会話では返ってきた ID でその会話の URL へ進む。
+// 登録できたらサーバー側の内容で表示を揃え直す。鍵が取れない・
+// 直接呼び出しが失敗したら false を返し、呼び出し側が従来の
+// ask / answer フローへフォールバックする。
+async function tryDirectChat(text) {
+  const client = groqDirectClient();
+  if (!client) return false;
+  const isNew = !currentId.value;
+  let answerText;
+  try {
+    answerText = await client.chat({
+      model: groqModel.value,
+      messages: isNew ? [{ role: 'user', content: text }] : groqContextMessages(text),
+    });
+  } catch {
+    return false;
+  }
+  if (typeof answerText !== 'string' || !answerText) return false;
+  appendLocalExchange(text, answerText, nextRound());
+  currentStatus.value = 'replied';
+  if (isNew) saveEnginePref(newEngine.value);
+  saveGroqModelPref(groqModel.value);
+  const entry = { model: groqModel.value, prompt: text, answer: answerText };
+  if (!isNew) entry.id = currentId.value;
+  let reg = null;
+  try {
+    reg = client.register(entry);
+  } catch {
+    reg = null;
+  }
+  if (reg && typeof reg.then === 'function') {
+    reg
+      .then((data) => {
+        if (isNew && data && data.id) {
+          currentId.value = data.id;
+          currentEngine.value = 'groq';
+          syncUrl(true);
+        }
+        if (currentId.value) return refreshThread({ replace: true });
+        return null;
+      })
+      .catch(() => {});
+  }
+  return true;
+}
+
 async function send() {
   const text = draft.value.trim();
   if (!text || sending.value || !session.value) return;
   sending.value = true;
   threadError.value = '';
   try {
+    const engine = currentId.value ? currentEngine.value : newEngine.value;
+    // Groq の会話は、まずブラウザから直接呼ぶ経路を試す。
+    if (engine === 'groq' && await tryDirectChat(text)) {
+      draft.value = '';
+      return;
+    }
     if (!currentId.value) {
       const data = await ask(
         session.value.token, text, newEngine.value,
@@ -805,6 +960,14 @@ async function send() {
       if (newEngine.value === 'groq') saveGroqModelPref(groqModel.value);
       // 新しい会話はIDが発行された時点で、その会話のURLにする。
       syncUrl(true);
+      draft.value = '';
+      // ask の応答に回答文が含まれていれば、result を取り直さず
+      // その場で表示する (Groq の新しいバックエンド)。
+      if (typeof data.answer === 'string' && data.answer) {
+        appendLocalExchange(text, data.answer, 1);
+        currentStatus.value = 'replied';
+        return;
+      }
     } else {
       const data = await answer(
         session.value.token, currentId.value, text,
@@ -812,8 +975,13 @@ async function send() {
       );
       if (currentEngine.value === 'groq') saveGroqModelPref(groqModel.value);
       currentStatus.value = data.status;
+      draft.value = '';
+      if (typeof data.answer === 'string' && data.answer) {
+        appendLocalExchange(text, data.answer, Number(data.round) || nextRound());
+        currentStatus.value = 'replied';
+        return;
+      }
     }
-    draft.value = '';
     await refreshThread();
   } catch (e) {
     if (!handleAuthFailure(e)) threadError.value = '送信できませんでした。もう一度お試しください。';
