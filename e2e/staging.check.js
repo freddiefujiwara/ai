@@ -1273,3 +1273,97 @@ test("ai staging translate history: listed under the panel, excluded from the ch
   await expect(page.locator(".req-title")).toContainText("履歴とは別の普通の会話");
   await expect(page.locator(".request-list")).not.toContainText("おはようございます");
 });
+
+// Translate history deletion: each history row carries the same
+// two-step inline confirmation as the chat list. Cancel sends
+// nothing; confirming sends the delete for that conversation and
+// the row disappears (and stays gone after a refetch).
+test("ai staging translate history: inline delete confirmation removes the entry", async ({ page }) => {
+  const prompt = "【翻訳依頼】次の日本語の文章を英語に翻訳してください。訳文のみを返してください。\n\n削除する翻訳です。";
+  const state = {
+    requests: [
+      {
+        id: "hist-del-1", status: "replied", round: 1,
+        created_at: "2026-11-25T12:00:00.000Z", last_activity_at: "2026-11-25T12:05:00.000Z",
+        title: "", preview: prompt,
+      },
+    ],
+  };
+  const sent = [];
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "ai:session:v1:staging",
+      JSON.stringify({ token: "e2e-dummy-session", role: "owner", expiresAt: "2999-01-01T00:00:00.000Z" }),
+    );
+    if (localStorage.getItem("ai:seen:v1:staging") === null) {
+      localStorage.setItem("ai:seen:v1:staging", "{}");
+    }
+  });
+  await page.route(/script\.google\.com\/macros\//, async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    let action = url.searchParams.get("action");
+    let body = null;
+    if (req.method() === "POST") {
+      try {
+        body = JSON.parse(req.postData() || "{}");
+        action = body.action;
+      } catch {
+        // keep the GET-derived action
+      }
+    }
+    sent.push({ method: req.method(), action, body });
+    const json = (obj) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(obj) });
+    if (action === "list") {
+      return json({
+        ok: true,
+        requests: url.searchParams.get("kind") === "translate" ? state.requests : [],
+      });
+    }
+    if (action === "result") {
+      const id = url.searchParams.get("id");
+      return json({
+        ok: true, id, status: "replied", round: 1, title: "",
+        messages: [
+          { round: 1, direction: "out", text: prompt, at: "2026-11-25T12:00:00.000Z" },
+          { round: 1, direction: "in", text: "A translation to delete.", at: "2026-11-25T12:05:00.000Z" },
+        ],
+      });
+    }
+    if (action === "delete") {
+      state.requests = state.requests.filter((x) => x.id !== body.id);
+      return json({ ok: true, id: body.id });
+    }
+    return json({ ok: false, error: "unknown action" });
+  });
+
+  page.on("dialog", (dialog) => dialog.accept());
+
+  const resp = await page.goto("/ai/staging/");
+  expect(resp.status()).toBe(200);
+
+  const item = page.locator(".translate-history-item");
+  await expect(item).toHaveCount(1);
+  await expect(item.locator(".th-original")).toContainText("削除する翻訳です。");
+
+  // Cancel: the confirmation expands inline, and cancelling it
+  // sends no delete and keeps the row.
+  await item.getByRole("button", { name: "削除", exact: true }).click();
+  await expect(item.locator(".delete-confirm")).toContainText("この会話を削除しますか");
+  await item.locator(".delete-confirm").getByRole("button", { name: "キャンセル" }).click();
+  await expect(item.locator(".delete-confirm")).toHaveCount(0);
+  await expect(item.locator(".translate-history-row")).toHaveCount(1);
+  expect(sent.some((s) => s.action === "delete")).toBeFalsy();
+
+  // Confirm: the delete goes out for the history entry and the
+  // empty note replaces the row.
+  await item.getByRole("button", { name: "削除", exact: true }).click();
+  await item
+    .locator(".delete-confirm")
+    .getByRole("button", { name: "本当に削除" })
+    .click();
+  await expect(page.locator(".translate-history-item")).toHaveCount(0);
+  await expect(page.locator(".translate-history")).toContainText("まだ翻訳履歴がありません");
+  expect(sent.some((s) => s.action === "delete" && s.body && s.body.id === "hist-del-1")).toBeTruthy();
+});
