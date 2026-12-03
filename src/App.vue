@@ -164,6 +164,18 @@ const threadError = ref('');
 const threadLoading = ref(false);
 const threadRefreshing = ref(false);
 let threadRefreshInFlight = null;
+// 会話の読み込みの世代。スレッド画面は新規会話とテンプレートを
+// 共用し、状態 (messages / currentStatus / threadLoading) も共用の
+// ため、読み込みの途中で別画面・別会話へ移ると、遅れて返った応答
+// が遷移先の画面に前の会話の内容を書き込んでしまう。世代は対象が
+// 切り替わるたびに進め、取得側は控えた世代と対象IDが今も一致する
+// ときだけ結果を画面へ反映する。画面遷移では世代を進めて無効化し、
+// 読み込み中表示もその場で解除する (遷移先に残さない)。
+let threadLoadSeq = 0;
+function invalidateThreadLoad() {
+  threadLoadSeq += 1;
+  threadLoading.value = false;
+}
 // 削除のインライン確認 (reader のフィード削除と同じ流儀):
 // window.confirm は使わず、押した行・操作行の中に確認を展開する。
 // 同時に展開するのは1件だけで、実行中は対象IDを deletingId に持つ。
@@ -331,6 +343,7 @@ function applyNewRoute(route) {
 // 担う。reloadList=false は「一覧は取得済み」の起動経路用。
 async function applyScreenRoute(route, { reloadList = true } = {}) {
   stopPolling();
+  invalidateThreadLoad();
   if (route.view === 'list') {
     currentId.value = null;
     currentStatus.value = '';
@@ -449,6 +462,7 @@ function handleAuthFailure(e) {
 function signOut() {
   clearSession();
   clearDrafts();
+  invalidateThreadLoad();
   session.value = null;
   resetGroqClient();
   view.value = 'translate';
@@ -664,6 +678,7 @@ function onVisibilityChange() {
 }
 
 function openNew() {
+  invalidateThreadLoad();
   currentId.value = null;
   currentStatus.value = '';
   currentTitle.value = '';
@@ -687,6 +702,7 @@ async function scrollToLatest() {
 // (深リンク起動・ログイン直後・popstate)。存在しない会話だった場合は
 // エラーを一覧側に出し、URLも一覧へ戻す (リトライはしない)。
 async function openThread(id, { push = true } = {}) {
+  const seq = ++threadLoadSeq;
   currentId.value = id;
   const entry = requests.value.find((r) => r.id === id);
   currentTitle.value = entry?.title || '';
@@ -701,8 +717,13 @@ async function openThread(id, { push = true } = {}) {
   try {
     res = await refreshThread();
   } finally {
-    threadLoading.value = false;
+    // 読み込み中表示を解除するのは、この読み込みが今も最新の
+    // ときだけ (後から始まった別の読み込みの表示を消さない)。
+    if (seq === threadLoadSeq) threadLoading.value = false;
   }
+  // 取得の途中で別画面・別会話へ移っていたら、その画面の処理に
+  // 任せる (URL の書き換えやスクロールは行わない)。
+  if (seq !== threadLoadSeq) return;
   // 認証切れでセッションが消えた場合は handleAuthFailure 側の表示
   // (サインイン画面) に任せ、URLも触らない。
   if (!session.value) return;
@@ -727,6 +748,7 @@ async function openThread(id, { push = true } = {}) {
 // タブとブラウザの戻るが担う。
 function backToList({ push = true } = {}) {
   stopPolling();
+  invalidateThreadLoad();
   view.value = 'list';
   syncUrl(push);
   loadList();
@@ -764,8 +786,15 @@ async function onPopState() {
 // 楽観表示のタイムスタンプ違いが二重表示になるため用意した。
 async function refreshThread({ replace = false } = {}) {
   if (!session.value || !currentId.value) return { ok: false, notFound: false };
+  // 取得の対象と世代を控える。応答が返るまでの間に別画面・別会話
+  // へ移っていたら、その応答は今の画面のものではないので、状態へ
+  // 書き込まずに捨てる (前の会話の内容が遷移先に出るのを防ぐ)。
+  const targetId = currentId.value;
+  const seq = threadLoadSeq;
+  const stale = () => seq !== threadLoadSeq || currentId.value !== targetId;
   try {
-    const data = await result(session.value.token, currentId.value);
+    const data = await result(session.value.token, targetId);
+    if (stale()) return { ok: false, notFound: false };
     currentStatus.value = data.status;
     if (typeof data.engine === 'string') currentEngine.value = normalizeEngine(data.engine);
     if (typeof data.title === 'string') currentTitle.value = data.title;
@@ -782,6 +811,8 @@ async function refreshThread({ replace = false } = {}) {
     return { ok: true, notFound: false };
   } catch (e) {
     if (handleAuthFailure(e)) return { ok: false, notFound: false };
+    // 対象が切り替わった後の失敗は、今の画面のエラー欄に出さない。
+    if (stale()) return { ok: false, notFound: false };
     threadError.value = '会話を取得できませんでした。';
     return { ok: false, notFound: e && e.message === 'request not found' };
   }
@@ -817,6 +848,7 @@ function stopPolling() {
 
 function openTranslate() {
   stopPolling();
+  invalidateThreadLoad();
   view.value = 'translate';
   // タブで入ったときも、モデルが自動の既定のままなら言語に
   // 追随させる。
