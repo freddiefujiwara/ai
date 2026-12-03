@@ -91,14 +91,18 @@ describe('isThreadId', () => {
 
 describe('engine param', () => {
   it('maps between the internal values and the URL values', () => {
-    expect(engineToParam('Muse')).toBe('claude');
+    expect(engineToParam('Muse')).toBe('muse');
     expect(engineToParam('groq')).toBe('groq');
-    expect(engineToParam(null)).toBe('claude');
-    expect(parseEngineParam('claude')).toBe('Muse');
+    expect(engineToParam(null)).toBe('muse');
+    expect(parseEngineParam('muse')).toBe('Muse');
     expect(parseEngineParam('groq')).toBe('groq');
     expect(parseEngineParam('Muse')).toBeNull();
     expect(parseEngineParam('other')).toBeNull();
     expect(parseEngineParam(null)).toBeNull();
+  });
+
+  it('still reads the legacy claude spelling (paths and old queries)', () => {
+    expect(parseEngineParam('claude')).toBe('Muse');
   });
 });
 
@@ -113,6 +117,10 @@ describe('parseRoutePath', () => {
   it('reads the list and new paths', () => {
     expect(parseRoutePath('/ai/list', '/ai/')).toEqual({ ...EMPTY, view: 'list' });
     expect(parseRoutePath('/ai/new', '/ai/')).toEqual({ ...EMPTY, view: 'new' });
+    expect(parseRoutePath('/ai/new/muse', '/ai/')).toEqual({
+      ...EMPTY, view: 'new', engine: 'Muse',
+    });
+    // the legacy claude segment reads the same way
     expect(parseRoutePath('/ai/new/claude', '/ai/')).toEqual({
       ...EMPTY, view: 'new', engine: 'Muse',
     });
@@ -128,6 +136,10 @@ describe('parseRoutePath', () => {
     expect(parseRoutePath('/ai/translate/auto-en', '/ai/')).toEqual({
       ...EMPTY, view: 'translate', from: 'auto', to: 'en',
     });
+    expect(parseRoutePath('/ai/translate/ja-zh/muse', '/ai/')).toEqual({
+      ...EMPTY, view: 'translate', from: 'ja', to: 'zh', engine: 'Muse',
+    });
+    // the legacy claude segment reads the same way
     expect(parseRoutePath('/ai/translate/ja-zh/claude', '/ai/')).toEqual({
       ...EMPTY, view: 'translate', from: 'ja', to: 'zh', engine: 'Muse',
     });
@@ -143,6 +155,10 @@ describe('parseRoutePath', () => {
 
   it('reads a thread path with optional engine segments', () => {
     expect(parseRoutePath(`/ai/${ID}`, '/ai/')).toEqual({ ...EMPTY, threadId: ID });
+    expect(parseRoutePath(`/ai/${ID}/muse`, '/ai/')).toEqual({
+      ...EMPTY, threadId: ID, engine: 'Muse',
+    });
+    // the legacy claude segment reads the same way
     expect(parseRoutePath(`/ai/${ID}/claude`, '/ai/')).toEqual({
       ...EMPTY, threadId: ID, engine: 'Muse',
     });
@@ -157,6 +173,7 @@ describe('parseRoutePath', () => {
       ...EMPTY, view: 'new', engine: 'groq', model: null,
     });
     expect(parseRoutePath('/ai/list/extra', '/ai/')).toEqual(EMPTY);
+    expect(parseRoutePath('/ai/new/muse/20b', '/ai/')).toEqual(EMPTY);
     expect(parseRoutePath('/ai/new/claude/20b', '/ai/')).toEqual(EMPTY);
     expect(parseRoutePath('/ai/translate/fr-en', '/ai/')).toEqual({
       ...EMPTY, view: 'translate',
@@ -175,7 +192,7 @@ describe('buildRouteUrl', () => {
     })).toBe('/ai/translate/ja-zh/groq/20b');
     expect(buildRouteUrl({
       base: '/ai/', view: 'translate', engine: 'Muse', from: 'auto', to: 'en',
-    })).toBe('/ai/translate/auto-en/claude');
+    })).toBe('/ai/translate/auto-en/muse');
   });
 
   it('fills defaults for the translate view', () => {
@@ -183,7 +200,7 @@ describe('buildRouteUrl', () => {
       .toBe('/ai/translate/auto-en/groq/120b');
     // no view at all is the translate screen (bare /ai/)
     expect(buildRouteUrl({ base: '/ai/' }))
-      .toBe('/ai/translate/auto-en/claude');
+      .toBe('/ai/translate/auto-en/muse');
   });
 
   it('builds the list and new URLs as paths', () => {
@@ -191,7 +208,7 @@ describe('buildRouteUrl', () => {
       .toBe('/ai/list');
     expect(buildRouteUrl({
       base: '/ai/', view: 'new', engine: 'Muse', model: 'openai/gpt-oss-20b',
-    })).toBe('/ai/new/claude');
+    })).toBe('/ai/new/muse');
     expect(buildRouteUrl({
       base: '/ai/', view: 'new', engine: 'groq', model: 'bad-model',
     })).toBe('/ai/new/groq/120b');
@@ -202,7 +219,7 @@ describe('buildRouteUrl', () => {
 
   it('builds a thread URL from the path plus the engine segments', () => {
     expect(buildRouteUrl({ base: '/ai/', threadId: ID, engine: 'Muse' }))
-      .toBe(`/ai/${ID}/claude`);
+      .toBe(`/ai/${ID}/muse`);
     expect(buildRouteUrl({
       base: '/ai/staging/', threadId: ID, engine: 'groq', model: 'qwen/qwen3.8-27b',
     })).toBe(`/ai/staging/${ID}/groq/qwen`);

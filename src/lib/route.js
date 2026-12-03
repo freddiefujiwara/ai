@@ -12,13 +12,13 @@
 //         でもよい (その場合は既定に倒す)。
 //   list  一覧画面。
 //   new[/<engine>[/<modelKey>]]
-//         新しい会話。例: new/groq/20b、new/claude。
+//         新しい会話。例: new/groq/20b、new/muse。
 //   <会話ID>[/<engine>[/<modelKey>]]
 //         会話 (従来の深リンク /ai/<id> を維持。RSS やメール内の
 //         既存リンクを壊さない)。
 //   (空)  翻訳画面の既定状態として扱う。
 //
-// <engine> は claude | groq、<modelKey> は Groq モデルの短縮キー
+// <engine> は muse | groq、<modelKey> は Groq モデルの短縮キー
 // (model.js の groqModelToKey / groqModelFromKey)。モデルは
 // エンジンが groq のときだけ付く。
 //
@@ -73,16 +73,21 @@ export function threadIdFromPath(pathname, base) {
 
 // ---- 選択状態の表記変換 ----
 
-// エンジンの表記変換。コード内は 'Muse' / 'groq'、URL では
-// 小文字の 'claude' / 'groq' にそろえる。
+// エンジンの表記変換表 (ここ1箇所でだけ変換する)。コード内・
+// ai-gas の engine 値は 'Muse' / 'groq' で、URL では 'muse' /
+// 'groq' と書く。旧表記 'claude' は読み取りだけ受理し (パス・
+// 旧クエリ共通)、書き出しは常に 'muse' にそろえる。開いた URL
+// に旧表記が残っていれば、App.vue の syncUrl が表示直後に
+// 'muse' のパスへ replaceState で置き換える。
+const ENGINE_TO_URL_SEGMENT = { Muse: 'muse', groq: 'groq' };
+const ENGINE_FROM_URL_SEGMENT = { muse: 'Muse', groq: 'groq', claude: 'Muse' };
+
 export function engineToParam(engine) {
-  return engine === 'groq' ? 'groq' : 'claude';
+  return ENGINE_TO_URL_SEGMENT[engine] || 'muse';
 }
 
 export function parseEngineParam(value) {
-  if (value === 'groq') return 'groq';
-  if (value === 'claude') return 'Muse';
-  return null;
+  return ENGINE_FROM_URL_SEGMENT[value] || null;
 }
 
 // Groq モデルの URL 値 (旧クエリ形式 ?m= 用)。許可リスト外は null
@@ -115,7 +120,7 @@ const EMPTY_ROUTE = Object.freeze({
   view: null, threadId: null, engine: null, model: null, from: null, to: null,
 });
 
-// エンジン部のセグメント列 ([claude] / [groq] / [groq, modelKey])
+// エンジン部のセグメント列 ([muse] / [groq] / [groq, modelKey])
 // を読み取る。空なら「指定なし」、形が合わなければ null (不正)。
 function parseEngineSegments(segs) {
   if (segs.length === 0) return { engine: null, model: null };
@@ -178,7 +183,7 @@ export function parseRoutePath(pathname, base) {
 // だけ短縮キーで付ける。
 function engineSegments(engine, model) {
   const e = engineToParam(engine);
-  return e === 'groq' ? ['groq', groqModelToKey(model)] : ['claude'];
+  return e === 'groq' ? ['groq', groqModelToKey(model)] : ['muse'];
 }
 
 // 現在の画面・選択状態から URL (パス) を組み立てる。値が無い・

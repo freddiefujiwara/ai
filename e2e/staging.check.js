@@ -429,13 +429,13 @@ test("ai staging per-thread URLs: open, reload, back and deep link", async ({ pa
     .click();
   await expect(page.getByText("route-1 への返信です")).toBeVisible();
   // The thread URL is the path plus the engine segment.
-  await expect(page).toHaveURL(/\/ai\/staging\/route-1\/claude$/);
+  await expect(page).toHaveURL(/\/ai\/staging\/route-1\/muse$/);
 
   // Reload: the same conversation reopens directly from the URL.
   await page.reload();
   await expect(page.getByText("route-1 への返信です")).toBeVisible();
   await expect(page.locator(".thread-title")).toHaveText("ルート確認用の会話1");
-  await expect(page).toHaveURL(/\/ai\/staging\/route-1\/claude$/);
+  await expect(page).toHaveURL(/\/ai\/staging\/route-1\/muse$/);
 
   // Browser back: returns to the list path and popstate
   // restores the list view.
@@ -1145,7 +1145,7 @@ test("ai staging header tabs switch screens, drive the URL and fit at phone widt
   await expect(page.locator(".thread-title")).toHaveText("新しい会話");
   await expect(page.locator(".composer textarea")).toBeVisible();
   await expect(tabNew).toHaveClass(/active/);
-  await expect(page).toHaveURL(/\/ai\/staging\/new\/claude$/);
+  await expect(page).toHaveURL(/\/ai\/staging\/new\/muse$/);
 
   // Opening a conversation from the list activates 会話, and the
   // conversation gets its own URL (path carries the id).
@@ -1172,13 +1172,15 @@ test("ai staging header tabs switch screens, drive the URL and fit at phone widt
 
   // Deep link with a multi-segment path: arrives through the
   // spa-github-pages 404 restore and opens the translate screen
-  // with the selections named by the path.
+  // with the selections named by the path. The legacy /claude
+  // engine segment is read as Muse and the URL is rewritten
+  // to the current /muse spelling.
   await page.goto("/ai/staging/translate/ja-zh/claude");
   await expect(page.locator(".translate-input")).toBeVisible();
   await expect(page.locator(".translate-source-select")).toHaveValue("ja");
   await expect(page.locator(".translate-target-select")).toHaveValue("zh");
   await expect(page.locator(".engine-option", { hasText: "Muse" })).toHaveClass(/active/);
-  await expect(page).toHaveURL(/\/ai\/staging\/translate\/ja-zh\/claude$/);
+  await expect(page).toHaveURL(/\/ai\/staging\/translate\/ja-zh\/muse$/);
 });
 
 // Translate history: translations live under the translate screen,
