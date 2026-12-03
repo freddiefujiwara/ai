@@ -23,6 +23,12 @@ const THREAD = {
 let app;
 let el;
 
+// The translate panel also fetches its history via listRequests
+// (with kind: 'translate'); the counts in this file are about the
+// main chat list only, so kind calls are filtered out.
+const mainListCalls = () =>
+  listRequests.mock.calls.filter((c) => !(c[1] && c[1].kind)).length;
+
 async function flush() {
   await vi.advanceTimersByTimeAsync(0);
   await vi.advanceTimersByTimeAsync(0);
@@ -70,7 +76,7 @@ describe('list background polling and unread flags', () => {
     await flush();
 
     // Initial load: thread shown, no unread flag yet.
-    expect(listRequests).toHaveBeenCalledTimes(2);
+    expect(mainListCalls()).toBe(2);
     expect(el.querySelector('.req-title')?.textContent).toContain('ポーリング確認用の会話');
     expect(el.querySelector('.unread-dot')).toBeNull();
     expect(el.querySelector('.unread-pill')).toBeNull();
@@ -80,7 +86,7 @@ describe('list background polling and unread flags', () => {
     current = [{ ...THREAD, status: 'replied', last_activity_at: '2026-11-25T01:05:00.000Z' }];
     await vi.advanceTimersByTimeAsync(60_000);
     await flush();
-    expect(listRequests.mock.calls.length).toBeGreaterThanOrEqual(3);
+    expect(mainListCalls()).toBeGreaterThanOrEqual(3);
     expect(el.querySelector('.unread-dot')).not.toBeNull();
     expect(el.querySelector('.unread-pill')?.textContent).toContain('未読 1');
 
@@ -91,10 +97,10 @@ describe('list background polling and unread flags', () => {
 
     // ...and while the thread is open, the list polling stays off
     // (it must not fight the thread polling).
-    const callsInThread = listRequests.mock.calls.length;
+    const callsInThread = mainListCalls();
     await vi.advanceTimersByTimeAsync(120_000);
     await flush();
-    expect(listRequests.mock.calls.length).toBe(callsInThread);
+    expect(mainListCalls()).toBe(callsInThread);
 
     // Back to the list (popstate): the unread flag is gone.
     window.history.pushState(null, '', '/ai/?v=list');
@@ -108,7 +114,9 @@ describe('list background polling and unread flags', () => {
   it('places the manual refresh in the header and runs it as a non-blocking background refresh', async () => {
     let calls = 0;
     let releaseRefresh;
-    listRequests.mockImplementation(() => {
+    listRequests.mockImplementation((token, opts) => {
+      // The translate history fetch (kind) is not part of this count.
+      if (opts && opts.kind) return Promise.resolve({ ok: true, requests: [] });
       calls += 1;
       // Calls 1-2 are the mount fetch and the tab navigation to the
       // list; the hanging promise is for the manual refresh below.
@@ -145,7 +153,7 @@ describe('list background polling and unread flags', () => {
     // the existing list stays on screen (no blocking loading row).
     refresh.click();
     await flush();
-    expect(listRequests).toHaveBeenCalledTimes(3);
+    expect(mainListCalls()).toBe(3);
     expect(refresh.disabled).toBe(true);
     expect(refresh.textContent).toContain('更新中…');
     expect(el.querySelector('.req-title')?.textContent).toContain('ポーリング確認用の会話');
@@ -169,7 +177,7 @@ describe('list background polling and unread flags', () => {
     // Go to the list via the 一覧 tab (the default screen is the translate panel).
     [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('一覧')).click();
     await flush();
-    expect(listRequests).toHaveBeenCalledTimes(2);
+    expect(mainListCalls()).toBe(2);
 
     // Hide the page, let 61s pass, then show it again: reader-style
     // foreground refresh fires right away (no full interval wait).
@@ -178,12 +186,12 @@ describe('list background polling and unread flags', () => {
     await vi.advanceTimersByTimeAsync(61_000);
     await flush();
     // While hidden, the interval does not fetch.
-    expect(listRequests).toHaveBeenCalledTimes(2);
+    expect(mainListCalls()).toBe(2);
 
     Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
     document.dispatchEvent(new Event('visibilitychange'));
     await flush();
-    expect(listRequests).toHaveBeenCalledTimes(3);
+    expect(mainListCalls()).toBe(3);
 
     delete document.visibilityState;
   });

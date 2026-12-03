@@ -128,6 +128,23 @@ describe('createGroqDirectClient.register', () => {
     });
   });
 
+  it('register includes kind in the body only when one is given', async () => {
+    const { fetcher, calls } = routingFetcher({});
+    const client = createGroqDirectClient({ apiUrl: EXEC, sessionToken: 'tok', app: 'ai', fetcher });
+
+    await client.register({ prompt: '質問', answer: '回答', kind: 'translate' });
+    expect(JSON.parse(gasCalls(calls, 'register')[0].init.body)).toEqual({
+      action: 'register', sessionToken: 'tok', app: 'ai', engine: 'groq',
+      prompt: '質問', answer: '回答', kind: 'translate',
+    });
+
+    await client.register({ prompt: '質問', answer: '回答' });
+    expect(JSON.parse(gasCalls(calls, 'register')[1].init.body)).toEqual({
+      action: 'register', sessionToken: 'tok', app: 'ai', engine: 'groq',
+      prompt: '質問', answer: '回答',
+    });
+  });
+
   it('maps an ok:false response to the server error name', async () => {
     const fetcher = vi.fn(async () => ({
       ok: true, status: 200, json: async () => ({ ok: false, error: 'unauthorized' }),

@@ -100,10 +100,13 @@ export function createGroqDirectClient({ apiUrl, sessionToken, app, fetcher = fe
   }
 
   // 直接呼び出しの結果を ai-gas に登録する。-> { ok, id, status }
-  async function register({ id, model, prompt, answer } = {}) {
+  // kind は会話の種別 ('translate' 等)。渡したときだけ body に載せる
+  // (サーバーが種別を保存する版でのみ意味を持ち、旧版は無視する)。
+  async function register({ id, model, prompt, answer, kind } = {}) {
     const body = { action: 'register', sessionToken, app, engine: 'groq', prompt, answer };
     if (id) body.id = id;
     if (model) body.model = model;
+    if (kind) body.kind = kind;
     return postToGas(apiUrl, body, fetcher);
   }
 

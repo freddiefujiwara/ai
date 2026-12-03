@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { postJson, getJson, exchangeSession, ask, answer, rename, deleteRequest } from '../src/lib/api.js';
+import { postJson, getJson, exchangeSession, ask, answer, rename, deleteRequest, listRequests } from '../src/lib/api.js';
 
 function okFetcher(data, seen) {
   return vi.fn(async (url, init) => {
@@ -67,6 +67,33 @@ describe('api wrapper', () => {
     // A model named for a Muse ask is not sent (the mail side has no models).
     await ask('s', 'deep request', 'Muse', { apiUrl: 'https://example.invalid/exec', fetcher: f, model: 'openai/gpt-oss-20b' });
     expect(JSON.parse(seen[1].init.body)).toEqual({ action: 'ask', sessionToken: 's', prompt: 'deep request' });
+  });
+
+  it('ask sends kind when one is given, for either engine', async () => {
+    const seen = [];
+    const f = okFetcher({ ok: true, id: 'x', status: 'replied' }, seen);
+    await ask('s', 'translate this', 'groq', { apiUrl: 'https://example.invalid/exec', fetcher: f, kind: 'translate' });
+    expect(JSON.parse(seen[0].init.body)).toEqual({
+      action: 'ask', sessionToken: 's', prompt: 'translate this', engine: 'groq', kind: 'translate',
+    });
+    await ask('s', 'translate this slowly', 'Muse', { apiUrl: 'https://example.invalid/exec', fetcher: f, kind: 'translate' });
+    expect(JSON.parse(seen[1].init.body)).toEqual({
+      action: 'ask', sessionToken: 's', prompt: 'translate this slowly', kind: 'translate',
+    });
+    // No kind given (ordinary chat): the field stays out of the body.
+    await ask('s', 'ordinary chat', 'Muse', { apiUrl: 'https://example.invalid/exec', fetcher: f });
+    expect(JSON.parse(seen[2].init.body)).toEqual({ action: 'ask', sessionToken: 's', prompt: 'ordinary chat' });
+  });
+
+  it('listRequests adds the kind query parameter only when given', async () => {
+    const seen = [];
+    const f = okFetcher({ ok: true, requests: [] }, seen);
+    await listRequests('tok', { apiUrl: 'https://example.invalid/exec', fetcher: f, kind: 'translate' });
+    expect(seen[0].url).toContain('action=list');
+    expect(seen[0].url).toContain('kind=translate');
+    await listRequests('tok', { apiUrl: 'https://example.invalid/exec', fetcher: f });
+    expect(seen[1].url).toContain('action=list');
+    expect(seen[1].url).not.toContain('kind=');
   });
 
   it('answer sends the model when one is given', async () => {
