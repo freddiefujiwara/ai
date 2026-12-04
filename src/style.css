@@ -954,6 +954,27 @@ button.ghost.active {
   margin: 0 0 10px;
 }
 
+/* 翻訳履歴の見出し行: タイトルと全削除ボタンを横並びにする。 */
+.translate-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.translate-history-head .translate-history-title {
+  margin: 0;
+}
+
+/* 一覧の全削除の操作行: リストの上に右寄せで置く。確認の展開中は
+   .delete-confirm が行いっぱいに広がる。 */
+.list-actions {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 10px;
+}
+
 .translate-history-list {
   list-style: none;
   margin: 0;

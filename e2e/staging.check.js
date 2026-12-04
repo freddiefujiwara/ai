@@ -1367,3 +1367,121 @@ test("ai staging translate history: inline delete confirmation removes the entry
   await expect(page.locator(".translate-history")).toContainText("まだ翻訳履歴がありません");
   expect(sent.some((s) => s.action === "delete" && s.body && s.body.id === "hist-del-1")).toBeTruthy();
 });
+
+// Delete-all: both the chat list and the translate history carry a
+// 全削除 button with the same two-step inline confirmation. Each
+// one deletes only its own kind, one delete request per conversation.
+test("ai staging delete-all: clears each kind from its own screen only", async ({ page }) => {
+  const prompt = "【翻訳依頼】次の日本語の文章を英語に翻訳してください。訳文のみを返してください。\n\n全削除する翻訳です。";
+  const state = {
+    chats: [
+      {
+        id: "chat-all-1", status: "replied", round: 1,
+        created_at: "2026-11-25T01:00:00.000Z", last_activity_at: "2026-11-25T01:05:00.000Z",
+        title: "", preview: "全削除する会話の一件目",
+      },
+      {
+        id: "chat-all-2", status: "replied", round: 1,
+        created_at: "2026-11-25T02:00:00.000Z", last_activity_at: "2026-11-25T02:05:00.000Z",
+        title: "", preview: "全削除する会話の二件目",
+      },
+    ],
+    translates: [
+      {
+        id: "hist-all-1", status: "replied", round: 1,
+        created_at: "2026-11-25T12:00:00.000Z", last_activity_at: "2026-11-25T12:05:00.000Z",
+        title: "", preview: prompt,
+      },
+    ],
+  };
+  const sent = [];
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "ai:session:v1:staging",
+      JSON.stringify({ token: "e2e-dummy-session", role: "owner", expiresAt: "2999-01-01T00:00:00.000Z" }),
+    );
+    if (localStorage.getItem("ai:seen:v1:staging") === null) {
+      localStorage.setItem("ai:seen:v1:staging", "{}");
+    }
+  });
+  await page.route(/script\.google\.com\/macros\//, async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    let action = url.searchParams.get("action");
+    let body = null;
+    if (req.method() === "POST") {
+      try {
+        body = JSON.parse(req.postData() || "{}");
+        action = body.action;
+      } catch {
+        // keep the GET-derived action
+      }
+    }
+    sent.push({ method: req.method(), action, body });
+    const json = (obj) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(obj) });
+    if (action === "list") {
+      return json({
+        ok: true,
+        requests: url.searchParams.get("kind") === "translate" ? state.translates : state.chats,
+      });
+    }
+    if (action === "result") {
+      const id = url.searchParams.get("id");
+      return json({
+        ok: true, id, status: "replied", round: 1, title: "",
+        messages: [
+          { round: 1, direction: "out", text: prompt, at: "2026-11-25T12:00:00.000Z" },
+          { round: 1, direction: "in", text: "A translation to delete all.", at: "2026-11-25T12:05:00.000Z" },
+        ],
+      });
+    }
+    if (action === "delete") {
+      state.chats = state.chats.filter((x) => x.id !== body.id);
+      state.translates = state.translates.filter((x) => x.id !== body.id);
+      return json({ ok: true, id: body.id });
+    }
+    return json({ ok: false, error: "unknown action" });
+  });
+
+  page.on("dialog", (dialog) => dialog.accept());
+
+  const resp = await page.goto("/ai/staging/");
+  expect(resp.status()).toBe(200);
+
+  // Translate history first (default screen): cancel sends nothing,
+  // confirming deletes only the translate entry.
+  const history = page.locator(".translate-history");
+  await expect(page.locator(".translate-history-item")).toHaveCount(1);
+  await history.getByRole("button", { name: "全削除", exact: true }).click();
+  await expect(history.locator(".delete-confirm")).toContainText("翻訳履歴をすべて（1件）削除しますか");
+  await history.locator(".delete-confirm").getByRole("button", { name: "キャンセル" }).click();
+  await expect(history.locator(".delete-confirm")).toHaveCount(0);
+  expect(sent.some((s) => s.action === "delete")).toBeFalsy();
+
+  await history.getByRole("button", { name: "全削除", exact: true }).click();
+  await history
+    .locator(".delete-confirm")
+    .getByRole("button", { name: "すべて削除" })
+    .click();
+  await expect(page.locator(".translate-history-item")).toHaveCount(0);
+  await expect(history).toContainText("まだ翻訳履歴がありません");
+  expect(sent.some((s) => s.action === "delete" && s.body && s.body.id === "hist-all-1")).toBeTruthy();
+  expect(sent.filter((s) => s.action === "delete")).toHaveLength(1);
+
+  // The chat list is untouched by the translate delete-all.
+  await page.getByRole("tab", { name: "一覧" }).click();
+  await expect(page.locator(".request-item")).toHaveCount(2);
+
+  // Chat delete-all: one delete per conversation, then the empty state.
+  await page.locator(".list-actions").getByRole("button", { name: "全削除", exact: true }).click();
+  await expect(page.locator(".list-actions .delete-confirm")).toContainText("すべての会話（2件）を削除しますか");
+  await page
+    .locator(".list-actions .delete-confirm")
+    .getByRole("button", { name: "すべて削除" })
+    .click();
+  await expect(page.locator(".request-item")).toHaveCount(0);
+  await expect(page.getByText("まだ会話がありません")).toBeVisible();
+  const deletedIds = sent.filter((s) => s.action === "delete").map((s) => s.body.id).sort();
+  expect(deletedIds).toEqual(["chat-all-1", "chat-all-2", "hist-all-1"]);
+});
