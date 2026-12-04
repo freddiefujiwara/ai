@@ -146,6 +146,10 @@ const translateHistoryError = ref('');
 // 翻訳が復活しないようにする。サーバーの履歴一覧から消えたことが
 // 確認できたIDは、その時点で墓標を外す。
 const deletedHistoryIds = ref(new Set());
+// 翻訳履歴の全削除の対象ID。履歴の表示行は最大20件に絞るため、
+// 表示行ではなく、読み込み時点で種別が翻訳だった全IDを対象に
+// するために保持する (一覧側の対象は requests の全件を使う)。
+const translateAllIds = ref([]);
 let translateHistoryInFlight = null;
 const TRANSLATE_HISTORY_LIMIT = 20;
 // 入れ替え用: 自動判定で最後に検出できた原文言語。検出できない
@@ -181,6 +185,14 @@ function invalidateThreadLoad() {
 // 同時に展開するのは1件だけで、実行中は対象IDを deletingId に持つ。
 const confirmDeleteId = ref(null);
 const deletingId = ref(null);
+// 全削除 (一覧の通常会話・翻訳履歴の翻訳) のインライン確認と
+// 実行状態。単体削除の確認とは同時に開かず、開く側が他方を閉じる。
+// 実行中は対象の種別を deletingAllKind に持ち、進捗 (済み/対象の
+// 件数) を実行ボタンに出す。二重実行は deletingAllKind で防ぐ。
+const confirmDeleteAllKind = ref(''); // '' | 'chat' | 'translate'
+const deletingAllKind = ref('');
+const deleteAllDone = ref(0);
+const deleteAllTotal = ref(0);
 // 削除済みIDの墓標: 削除前に始まった背景更新が古い一覧で完了しても、
 // 消した会話が復活しないようにする。サーバー側の一覧から消えた
 // ことが確認できたIDは、その時点で墓標を外す。
@@ -925,6 +937,10 @@ async function loadTranslateHistory() {
         deletedHistoryIds.value = new Set([...deletedHistoryIds.value].filter((id) => serverIds.has(id)));
         visible = server.filter((r) => !deletedHistoryIds.value.has(r.id));
       }
+      // 全削除の対象は、表示行 (最大20件) ではなく翻訳の全件。
+      translateAllIds.value = visible
+        .filter((r) => isTranslateRequest(r.preview))
+        .map((r) => r.id);
       const items = visible
         .filter((r) => isTranslateRequest(r.preview))
         .slice(0, TRANSLATE_HISTORY_LIMIT);
@@ -1219,20 +1235,36 @@ async function saveTitle() {
 }
 
 function askDeleteFromList(r) {
+  confirmDeleteAllKind.value = '';
   confirmDeleteId.value = r.id;
 }
 
 function askDeleteFromHistory(h) {
+  confirmDeleteAllKind.value = '';
   confirmDeleteId.value = h.id;
 }
 
 function askDeleteCurrent() {
-  if (currentId.value) confirmDeleteId.value = currentId.value;
+  if (currentId.value) {
+    confirmDeleteAllKind.value = '';
+    confirmDeleteId.value = currentId.value;
+  }
 }
 
 function cancelDelete() {
-  if (deletingId.value) return;
+  if (deletingId.value || deletingAllKind.value) return;
   confirmDeleteId.value = null;
+}
+
+function askDeleteAll(kind) {
+  if (deletingAllKind.value || deletingId.value) return;
+  confirmDeleteId.value = null;
+  confirmDeleteAllKind.value = kind;
+}
+
+function cancelDeleteAll() {
+  if (deletingAllKind.value) return;
+  confirmDeleteAllKind.value = '';
 }
 
 // 削除が確定した会話を、その場で画面と記録から落とす。再取得を
@@ -1242,6 +1274,7 @@ function applyDeletedLocally(id) {
   deletedHistoryIds.value = new Set([...deletedHistoryIds.value, id]);
   requests.value = requests.value.filter((r) => r.id !== id);
   translateHistory.value = translateHistory.value.filter((h) => h.id !== id);
+  translateAllIds.value = translateAllIds.value.filter((x) => x !== id);
   if (seenMap.value && seenMap.value[id]) {
     const next = { ...seenMap.value };
     delete next[id];
@@ -1266,7 +1299,7 @@ function showDeleteError(message) {
 }
 
 async function doDelete(id) {
-  if (deletingId.value || !session.value || !id) return;
+  if (deletingId.value || deletingAllKind.value || !session.value || !id) return;
   deletingId.value = id;
   threadError.value = '';
   listError.value = '';
@@ -1289,6 +1322,54 @@ async function doDelete(id) {
     }
   } finally {
     deletingId.value = null;
+  }
+}
+
+// 全削除: 対象の種別 (一覧の通常会話=chat / 翻訳履歴の翻訳=
+// translate) の会話を1件ずつ削除する (ai-gas の delete を各会話に
+// 適用し、バックエンドの変更はなし)。成功した分はその場で画面
+// から落とし (墓標も付くため再取得でも復活しない)、失敗した分は
+// 残して、終わってから件数をその画面のエラー欄に出す。既に消えて
+// いた分は単体削除と同じく削除済みとして整合させる。認証切れは
+// 従来どおりサインイン画面へ倒し、残りは中断する。
+async function doDeleteAll(kind) {
+  if (deletingAllKind.value || deletingId.value || !session.value) return;
+  const ids = kind === 'translate'
+    ? [...translateAllIds.value]
+    : requests.value.map((r) => r.id);
+  if (ids.length === 0) {
+    confirmDeleteAllKind.value = '';
+    return;
+  }
+  deletingAllKind.value = kind;
+  deleteAllDone.value = 0;
+  deleteAllTotal.value = ids.length;
+  listError.value = '';
+  translateHistoryError.value = '';
+  let failed = 0;
+  try {
+    for (const id of ids) {
+      try {
+        await deleteRequest(session.value.token, id);
+        applyDeletedLocally(id);
+      } catch (e) {
+        if (handleAuthFailure(e)) return;
+        if (e && e.message === 'request not found') {
+          applyDeletedLocally(id);
+        } else {
+          failed += 1;
+        }
+      }
+      deleteAllDone.value += 1;
+    }
+    confirmDeleteAllKind.value = '';
+    if (failed > 0) {
+      const message = `${failed}件を削除できませんでした。もう一度お試しください。`;
+      if (kind === 'translate') translateHistoryError.value = message;
+      else listError.value = message;
+    }
+  } finally {
+    deletingAllKind.value = '';
   }
 }
 
@@ -1389,6 +1470,16 @@ onBeforeUnmount(() => {
 
     <template v-else-if="view === 'list'">
       <p v-if="listError" class="error">{{ listError }}</p>
+      <div v-if="requests.length > 0" class="list-actions">
+        <div v-if="confirmDeleteAllKind === 'chat'" class="delete-confirm">
+          <p>すべての会話（{{ deletingAllKind === 'chat' ? deleteAllTotal : requests.length }}件）を削除しますか？メッセージもすべて削除されます。</p>
+          <div class="delete-confirm-actions">
+            <button class="danger-btn" type="button" :disabled="deletingAllKind === 'chat'" @click="doDeleteAll('chat')">{{ deletingAllKind === 'chat' ? `削除中... (${deleteAllDone}/${deleteAllTotal})` : 'すべて削除' }}</button>
+            <button class="ghost-btn" type="button" :disabled="deletingAllKind === 'chat'" @click="cancelDeleteAll">キャンセル</button>
+          </div>
+        </div>
+        <button v-else class="danger-btn" type="button" @click="askDeleteAll('chat')">全削除</button>
+      </div>
       <p v-if="listLoading" class="meta"><span class="spinner"></span>読み込んでいます…</p>
       <p v-else-if="requests.length === 0" class="meta">まだ会話がありません。「会話」タブから始められます。</p>
       <ul v-else class="request-list">
@@ -1480,7 +1571,17 @@ onBeforeUnmount(() => {
         >{{ translateStatus === 'pending' ? '翻訳中…' : '翻訳する' }}</button>
       </div>
       <section class="translate-history">
-        <h2 class="translate-history-title">翻訳履歴</h2>
+        <div class="translate-history-head">
+          <h2 class="translate-history-title">翻訳履歴</h2>
+          <button v-if="translateHistory.length > 0 && confirmDeleteAllKind !== 'translate'" class="danger-btn" type="button" @click="askDeleteAll('translate')">全削除</button>
+        </div>
+        <div v-if="confirmDeleteAllKind === 'translate'" class="delete-confirm">
+          <p>翻訳履歴をすべて（{{ deletingAllKind === 'translate' ? deleteAllTotal : translateAllIds.length }}件）削除しますか？メッセージもすべて削除されます。</p>
+          <div class="delete-confirm-actions">
+            <button class="danger-btn" type="button" :disabled="deletingAllKind === 'translate'" @click="doDeleteAll('translate')">{{ deletingAllKind === 'translate' ? `削除中... (${deleteAllDone}/${deleteAllTotal})` : 'すべて削除' }}</button>
+            <button class="ghost-btn" type="button" :disabled="deletingAllKind === 'translate'" @click="cancelDeleteAll">キャンセル</button>
+          </div>
+        </div>
         <p v-if="translateHistoryError" class="error">{{ translateHistoryError }}</p>
         <p v-if="translateHistoryLoading && translateHistory.length === 0" class="meta"><span class="spinner"></span>読み込んでいます…</p>
         <p v-else-if="translateHistory.length === 0" class="meta">まだ翻訳履歴がありません。</p>
