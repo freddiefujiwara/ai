@@ -1,11 +1,14 @@
 # ai
 
-ClaudeとGroq、二つのAIと話すための専用Webフロント。freddiefujiwara.com/ai/ で公開する（旧 /muse から改名。リダイレクトは置いていない）。
+A private web app for chatting with Claude (through Muse) or Groq. The app now lives at [freddiefujiwara.com/ai/](https://freddiefujiwara.com/ai/). It used to live at `/muse`. The old path does not redirect.
 
-- 見た目と構成は /reader・/xuexi と同じ（Vue 3 + Vite、共通のデザイントークンとステージングバナー）
-- ログインは Google Sign-In（本人のGoogleアカウントのみ）。IDトークンを ai-gas の `exchange_session` で検証し、30日セッションに交換する
-- 会話ごとに相手のAI（エンジン）を選ぶ。Muse は ai-gas がメールで Muse（メールボックスのアドレスは ai-gas のスクリプトプロパティ MUSE_EMAIL で管理）と橋渡しし、送信後は結果を5秒間隔でポーリング表示する。Groq は ai-gas がその場で呼び、即時応答する。前回選んだエンジンは端末の localStorage（`ai:engine:v1`）に覚える
-- 会話一覧は表示中に60秒間隔で背景更新し、しばらく裏に回って戻ったときも取り直す（reader と同じ流儀）。まだ見ていない返信がある会話には未読ドットと「未読 N」ピルが付く。見た状態は端末の localStorage（`ai:seen:v1`、ステージングは `:staging` 付き）だけに持ち、サーバーへは送らない。セッションのキーも `ai:session:v1`（旧 `muse:` 始まりから改名したため、初回は再ログインが要る）
-- API の URL はビルド時に CI シークレット `API` で `src/config.js` の `<API>` を置換する（reader と同じ方式）
+- The app uses Vue 3 and Vite. It shares design tokens and a staging banner with `/reader` and `/xuexi`.
+- Only the owner's Google account can sign in. The `exchange_session` action in `ai-gas` checks the Google ID token and returns a 30-day session.
+- You can choose Muse or Groq for each chat. `ai-gas` sends Muse requests by email and gets the mailbox address from its `MUSE_EMAIL` script property. After you send a request, the app checks for a reply every five seconds. Groq replies right away. The app tries to call Groq from the browser first and can use `ai-gas` instead. The last engine you chose is saved on your device in `localStorage` as `ai:engine:v1`.
+- The chat list refreshes in the background every 60 seconds while it is open. It also refreshes when you come back after leaving it in the background for a while. This is the same approach as `/reader`.
+- Chats with unseen replies show an unread dot and a `未読 N` (Unread N) badge. The app stores what you have seen on this device, not on the server. The `localStorage` key is `ai:seen:v1`, with `:staging` added on staging. The session key changed from a key starting with `muse:` to `ai:session:v1`. Sign in again the first time you use the new path.
+- During the build, CI replaces `<API>` in `src/config.js` with the URL from the `API` secret. This works the same way as in `/reader`.
 
-運用は他のフロントと同じ：PR → ステージング（/ai/staging/）で確認 → マージ → 本番。
+## Release changes
+
+Open a pull request and test it at `/ai/staging/`. Merge it when it is ready to go live.
