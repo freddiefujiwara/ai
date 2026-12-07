@@ -1485,3 +1485,81 @@ test("ai staging delete-all: clears each kind from its own screen only", async (
   const deletedIds = sent.filter((s) => s.action === "delete").map((s) => s.body.id).sort();
   expect(deletedIds).toEqual(["chat-all-1", "chat-all-2", "hist-all-1"]);
 });
+
+// Temporary access link (#share=<token>, same form as the other
+// apps): opening the link exchanges the token via shareLogin, saves
+// the session and lands on the translate screen with the hash gone.
+// The footer issue button then shows a fresh link with its expiry.
+// All tokens below are dummy values and every /exec call is mocked.
+test("ai staging temporary access link: exchange, hash removal and issuing", async ({ page }) => {
+  const sent = [];
+  await page.route(/script\.google\.com\/macros\//, async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    let action = url.searchParams.get("action");
+    let body = null;
+    if (req.method() === "POST") {
+      try {
+        body = JSON.parse(req.postData() || "{}");
+        action = body.action;
+      } catch {
+        // keep the GET-derived action
+      }
+    }
+    sent.push({ method: req.method(), action, body });
+    const json = (obj) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(obj) });
+    if (action === "shareLogin") {
+      return body.shareToken === "dummy-share-token"
+        ? json({ ok: true, sessionToken: "e2e-dummy-session", expiresAt: "2999-01-01T00:00:00.000Z" })
+        : json({ ok: false, error: "unauthorized" });
+    }
+    if (action === "issueShareLink") {
+      return json({ ok: true, shareToken: "dummy-issued-token", expiresAt: "2999-01-01T00:00:00.000Z" });
+    }
+    if (action === "list") return json({ ok: true, requests: [] });
+    return json({ ok: false, error: "unknown action" });
+  });
+
+  const resp = await page.goto("/ai/staging/#share=dummy-share-token");
+  expect(resp.status()).toBe(200);
+  await expect(page.locator(".translate-input")).toBeVisible();
+  await expect(page).toHaveURL(/\/ai\/staging\/translate\/auto-en\/groq\/120b$/);
+  expect(sent.some((s) => s.action === "shareLogin" && s.body && s.body.shareToken === "dummy-share-token")).toBeTruthy();
+  const stored = await page.evaluate(() => localStorage.getItem("ai:session:v1:staging"));
+  expect(JSON.parse(stored).token).toBe("e2e-dummy-session");
+
+  // Issue a fresh link from the footer: it is shown in the unified
+  // #share= form with the expiry and the reissue note.
+  await page.getByRole("button", { name: "一時アクセスリンクを発行" }).click();
+  const input = page.locator(".share-link-input");
+  await expect(input).toBeVisible();
+  await expect(input).toHaveValue("https://freddiefujiwara.com/ai/staging/#share=dummy-issued-token");
+  await expect(page.locator(".share-link-note")).toContainText("有効期限");
+  await expect(page.locator(".share-link-note")).toContainText("再発行すると、以前のリンクは無効になります");
+  expect(sent.some((s) => s.action === "issueShareLink")).toBeTruthy();
+});
+
+test("ai staging temporary access link: invalid link falls back to sign-in", async ({ page }) => {
+  await page.route(/script\.google\.com\/macros\//, async (route) => {
+    const req = route.request();
+    let action = new URL(req.url()).searchParams.get("action");
+    if (req.method() === "POST") {
+      try {
+        action = JSON.parse(req.postData() || "{}").action;
+      } catch {
+        // keep the GET-derived action
+      }
+    }
+    const json = (obj) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(obj) });
+    if (action === "shareLogin") return json({ ok: false, error: "unauthorized" });
+    return json({ ok: false, error: "unknown action" });
+  });
+
+  const resp = await page.goto("/ai/staging/#share=dummy-expired-token");
+  expect(resp.status()).toBe(200);
+  await expect(page.getByText("Googleログインが必要です")).toBeVisible();
+  await expect(page.getByText("一時アクセスリンクが無効か、期限切れです")).toBeVisible();
+  await expect(page).toHaveURL(/\/ai\/staging\/$/);
+});

@@ -50,6 +50,19 @@ export function exchangeSession(idToken, opts) {
   return postJson({ action: 'exchange_session', idToken }, opts);
 }
 
+// 一時アクセスリンクの token をセッションに交換する。
+// -> { ok, sessionToken, expiresAt }
+export function shareLogin(shareToken, opts) {
+  return postJson({ action: 'shareLogin', shareToken }, opts);
+}
+
+// 一時アクセスリンクを発行する (通常セッション必須)。
+// -> { ok, shareToken, expiresAt }
+// 再発行すると以前のリンクはサーバー側で無効になる。
+export function issueShareLink(sessionToken, opts) {
+  return postJson({ action: 'issueShareLink', sessionToken }, opts);
+}
+
 // 新しい依頼を送る。-> { ok, id, status, engine }
 // engine は 'Muse' (メール橋・非同期) か 'groq' (即時応答)。省略時は
 // サーバー側の既定 (Muse) になるので、groq のときだけ送る。

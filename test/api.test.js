@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { postJson, getJson, exchangeSession, ask, answer, rename, deleteRequest, listRequests } from '../src/lib/api.js';
+import { postJson, getJson, exchangeSession, shareLogin, issueShareLink, ask, answer, rename, deleteRequest, listRequests } from '../src/lib/api.js';
 
 function okFetcher(data, seen) {
   return vi.fn(async (url, init) => {
@@ -46,6 +46,15 @@ describe('api wrapper', () => {
     expect(JSON.parse(seen[0].init.body)).toEqual({ action: 'exchange_session', idToken: 'id-token' });
     await ask('s', 'hello', undefined, { apiUrl: 'https://example.invalid/exec', fetcher: f });
     expect(JSON.parse(seen[1].init.body)).toEqual({ action: 'ask', sessionToken: 's', prompt: 'hello' });
+  });
+
+  it('shareLogin and issueShareLink send the documented bodies', async () => {
+    const seen = [];
+    const f = okFetcher({ ok: true, sessionToken: 's' }, seen);
+    await shareLogin('dummy-share-token', { apiUrl: 'https://example.invalid/exec', fetcher: f });
+    expect(JSON.parse(seen[0].init.body)).toEqual({ action: 'shareLogin', shareToken: 'dummy-share-token' });
+    await issueShareLink('s', { apiUrl: 'https://example.invalid/exec', fetcher: f });
+    expect(JSON.parse(seen[1].init.body)).toEqual({ action: 'issueShareLink', sessionToken: 's' });
   });
 
   it('ask sends engine only for groq conversations', async () => {

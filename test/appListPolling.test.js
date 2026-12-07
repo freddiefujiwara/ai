@@ -3,6 +3,8 @@ import { createApp } from 'vue';
 
 vi.mock('../src/lib/api.js', () => ({
   exchangeSession: vi.fn(),
+  shareLogin: vi.fn(),
+  issueShareLink: vi.fn(),
   ask: vi.fn(),
   answer: vi.fn(),
   result: vi.fn(),

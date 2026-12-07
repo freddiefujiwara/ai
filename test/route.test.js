@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   normalizeBase, listPath, threadPath, threadIdFromPath, isThreadId,
   parseRoutePath, parseRouteQuery, buildRouteUrl, engineToParam, parseEngineParam,
+  parseShareTokenHash,
 } from '../src/lib/route.js';
 
 const PROD = '/muse/';
@@ -86,6 +87,7 @@ describe('isThreadId', () => {
     expect(isThreadId('list')).toBe(false);
     expect(isThreadId('new')).toBe(false);
     expect(isThreadId('translate')).toBe(false);
+    expect(isThreadId('share')).toBe(false);
   });
 });
 
@@ -243,6 +245,28 @@ describe('buildRouteUrl', () => {
     expect(parseRoutePath(threadUrl, '/ai/')).toEqual({
       view: null, threadId: ID, engine: 'groq', model: 'openai/gpt-oss-120b', from: null, to: null,
     });
+  });
+});
+
+describe('parseShareTokenHash (temporary access link)', () => {
+  it('reads the token from the #share= hash fragment', () => {
+    expect(parseShareTokenHash('#share=dummy-share-token')).toBe('dummy-share-token');
+    expect(parseShareTokenHash('#share=dummy%2Ftoken%2Bpart')).toBe('dummy/token+part');
+    // A literal + stays a + (not decoded as a space).
+    expect(parseShareTokenHash('#share=dummy+token')).toBe('dummy+token');
+  });
+
+  it('returns null when there is no share fragment', () => {
+    expect(parseShareTokenHash('')).toBeNull();
+    expect(parseShareTokenHash('#other=value')).toBeNull();
+    expect(parseShareTokenHash(null)).toBeNull();
+    expect(parseShareTokenHash(undefined)).toBeNull();
+  });
+
+  it('returns an empty string for a present but unreadable token', () => {
+    expect(parseShareTokenHash('#share=')).toBe('');
+    expect(parseShareTokenHash('#share')).toBe('');
+    expect(parseShareTokenHash('#share=%E0%A4%A')).toBe('');
   });
 });
 
