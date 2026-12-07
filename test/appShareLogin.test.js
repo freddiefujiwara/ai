@@ -67,6 +67,9 @@ describe('temporary access link (#share=<token>)', () => {
 
     expect(shareLogin).toHaveBeenCalledWith('dummy-share-token');
     expect(storedSession()?.token).toBe('dummy-session');
+    expect(storedSession()?.role).toBe('share');
+    // The issue card is owner-only, as in the other apps.
+    expect(el.querySelector('.share-link-box')).toBeNull();
     // Lands on the usual entrance (translate screen) with no hash
     // and no token left in the URL; replaceState adds no history.
     expect(el.querySelector('.translate-input')).not.toBeNull();
@@ -90,8 +93,27 @@ describe('temporary access link (#share=<token>)', () => {
 
     expect(shareLogin).toHaveBeenCalledWith('dummy-share-token');
     expect(storedSession()?.token).toBe('new-dummy-session');
+    expect(storedSession()?.role).toBe('share');
+    expect(el.querySelector('.share-link-box')).toBeNull();
     expect(el.querySelector('.translate-input')).not.toBeNull();
     expect(window.location.hash).toBe('');
+  });
+
+  it('keeps the existing session when the link is invalid', async () => {
+    localStorage.setItem(
+      'ai:session:v1',
+      JSON.stringify({ token: 'old-dummy-session', role: 'owner', expiresAt: '2999-01-01T00:00:00.000Z' }),
+    );
+    shareLogin.mockRejectedValue(new Error('unauthorized'));
+    await mountAt('/ai/#share=dummy-expired-token');
+
+    expect(storedSession()?.token).toBe('old-dummy-session');
+    expect(el.querySelector('.translate-input')).not.toBeNull();
+    expect(el.textContent).toContain(
+      'この一時アクセスリンクは無効か、期限切れです。発行者に新しいリンクを依頼してください。',
+    );
+    expect(window.location.hash).toBe('');
+    expect(window.location.href).not.toContain('dummy-expired-token');
   });
 
   it('shows the sign-in screen with a message when the link is invalid', async () => {
@@ -100,8 +122,10 @@ describe('temporary access link (#share=<token>)', () => {
 
     expect(shareLogin).toHaveBeenCalledWith('dummy-expired-token');
     expect(storedSession()).toBeNull();
-    expect(el.textContent).toContain('Googleログインが必要です');
-    expect(el.textContent).toContain('一時アクセスリンクが無効か、期限切れです');
+    expect(el.textContent).toContain('Googleログインが必要です。許可されたアカウントでサインインしてください。');
+    expect(el.textContent).toContain(
+      'この一時アクセスリンクは無効か、期限切れです。発行者に新しいリンクを依頼してください。',
+    );
     expect(window.location.pathname).toBe('/ai/');
     expect(window.location.hash).toBe('');
     expect(window.location.href).not.toContain('dummy-expired-token');
@@ -129,37 +153,87 @@ describe('issuing a temporary access link', () => {
     });
     await mountAt('/ai/');
 
+    expect(el.querySelector('.share-link-title').textContent).toBe('一時アクセスリンク');
+    expect(el.querySelector('.share-link-desc').textContent).toContain(
+      'ログイン不要で1か月間このページを使えるURLを発行します。',
+    );
     const issueButton = [...el.querySelectorAll('button')]
-      .find((b) => b.textContent.trim() === '一時アクセスリンクを発行');
+      .find((b) => b.textContent.trim() === '1か月間有効なURLを発行');
     expect(issueButton).not.toBeUndefined();
     issueButton.click();
+    await flush();
+
+    // Inline confirmation first, as in reader: issuing invalidates
+    // the previous link.
+    expect(issueShareLink).not.toHaveBeenCalled();
+    expect(el.textContent).toContain(
+      '新しいリンクを発行すると、いまのリンクは使えなくなります。発行しますか？',
+    );
+    const confirmButton = [...el.querySelectorAll('button')]
+      .find((b) => b.textContent.trim() === '発行する');
+    confirmButton.click();
     await flush();
 
     expect(issueShareLink).toHaveBeenCalledWith('dummy-session');
     const input = el.querySelector('.share-link-input');
     expect(input).not.toBeNull();
     expect(input.value).toBe(`${window.location.origin}/ai/#share=dummy-issued-token`);
-    expect(el.querySelector('.share-link-note').textContent).toContain('有効期限');
-    expect(el.querySelector('.share-link-note').textContent).toContain('再発行すると、以前のリンクは無効になります');
+    expect(el.querySelector('.share-link-status').textContent).toContain('有効なリンクがあります（');
+    expect(el.querySelector('.share-link-status').textContent).toContain('まで）。');
+    expect(el.querySelector('.share-link-note').textContent).toContain(
+      'この URL を表示できるのは発行直後だけです',
+    );
+    expect([...el.querySelectorAll('button')]
+      .some((b) => b.textContent.trim() === '新しいURLを発行し直す')).toBe(true);
 
     const copyButton = [...el.querySelectorAll('button')]
-      .find((b) => b.textContent.trim() === 'コピー');
+      .find((b) => b.textContent.trim() === 'URLをコピー');
     copyButton.click();
     await flush();
     expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/ai/#share=dummy-issued-token`);
     expect(el.textContent).toContain('コピーしました');
   });
 
+  it('does not issue when the confirmation is cancelled', async () => {
+    await mountAt('/ai/');
+
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent.trim() === '1か月間有効なURLを発行')
+      .click();
+    await flush();
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent.trim() === 'キャンセル')
+      .click();
+    await flush();
+
+    expect(issueShareLink).not.toHaveBeenCalled();
+    expect(el.querySelector('.share-link-input')).toBeNull();
+  });
+
   it('shows an error when issuing fails', async () => {
     issueShareLink.mockRejectedValue(new Error('api_error'));
     await mountAt('/ai/');
 
-    const issueButton = [...el.querySelectorAll('button')]
-      .find((b) => b.textContent.trim() === '一時アクセスリンクを発行');
-    issueButton.click();
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent.trim() === '1か月間有効なURLを発行')
+      .click();
+    await flush();
+    [...el.querySelectorAll('button')]
+      .find((b) => b.textContent.trim() === '発行する')
+      .click();
     await flush();
 
     expect(el.querySelector('.share-link-input')).toBeNull();
-    expect(el.textContent).toContain('一時アクセスリンクを発行できませんでした');
+    expect(el.textContent).toContain('リンクを発行できませんでした（api_error）。');
+  });
+
+  it('hides the issue card for a share session', async () => {
+    localStorage.setItem(
+      'ai:session:v1',
+      JSON.stringify({ token: 'dummy-session', role: 'share', expiresAt: '2999-01-01T00:00:00.000Z' }),
+    );
+    await mountAt('/ai/');
+
+    expect(el.querySelector('.share-link-box')).toBeNull();
   });
 });
