@@ -308,7 +308,7 @@ function syncUrl(push) {
 }
 
 function replaceUrl(url) {
-  if (url !== window.location.pathname + window.location.search) {
+  if (url !== window.location.pathname + window.location.search + window.location.hash) {
     window.history.replaceState(null, '', url);
   }
 }
