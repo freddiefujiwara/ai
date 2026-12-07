@@ -266,25 +266,26 @@ body {
   margin: 0;
 }
 
-/* 一時アクセスリンクの発行 (フッターの目立たない導線)。 */
+/* 一時アクセスリンクの発行 (ページ下部のカード。他アプリと
+   同じ流儀)。 */
 .share-link-box {
   margin: 0 0 14px;
 }
 
-.share-link-button {
-  background: none;
-  border: 0;
-  box-shadow: none;
-  color: var(--muted);
-  font: inherit;
-  font-size: 0.92rem;
-  padding: 0;
-  cursor: pointer;
+.share-link-title {
+  font-size: 1rem;
+  margin: 0 0 8px;
 }
 
-.share-link-button:disabled {
-  opacity: 0.55;
-  cursor: default;
+.share-link-desc,
+.share-link-status {
+  color: var(--muted);
+  font-size: 0.92rem;
+  margin: 0 0 12px;
+}
+
+.share-link-confirm {
+  margin-bottom: 12px;
 }
 
 .share-link-result {

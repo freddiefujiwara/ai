@@ -1488,8 +1488,9 @@ test("ai staging delete-all: clears each kind from its own screen only", async (
 
 // Temporary access link (#share=<token>, same form as the other
 // apps): opening the link exchanges the token via shareLogin, saves
-// the session and lands on the translate screen with the hash gone.
-// The footer issue button then shows a fresh link with its expiry.
+// the share session (no issue card, as in the other apps) and lands
+// on the translate screen with the hash gone. An owner session then
+// issues a fresh link from the bottom card, with inline confirmation.
 // All tokens below are dummy values and every /exec call is mocked.
 test("ai staging temporary access link: exchange, hash removal and issuing", async ({ page }) => {
   const sent = [];
@@ -1528,15 +1529,27 @@ test("ai staging temporary access link: exchange, hash removal and issuing", asy
   expect(sent.some((s) => s.action === "shareLogin" && s.body && s.body.shareToken === "dummy-share-token")).toBeTruthy();
   const stored = await page.evaluate(() => localStorage.getItem("ai:session:v1:staging"));
   expect(JSON.parse(stored).token).toBe("e2e-dummy-session");
+  expect(JSON.parse(stored).role).toBe("share");
+  await expect(page.locator(".share-link-box")).toHaveCount(0);
 
-  // Issue a fresh link from the footer: it is shown in the unified
-  // #share= form with the expiry and the reissue note.
-  await page.getByRole("button", { name: "一時アクセスリンクを発行" }).click();
+  // Issue a fresh link as the owner: bottom card, inline
+  // confirmation, then the unified #share= form with its status.
+  await page.evaluate(() => {
+    localStorage.setItem(
+      "ai:session:v1:staging",
+      JSON.stringify({ token: "e2e-dummy-owner", role: "owner", expiresAt: "2999-01-01T00:00:00.000Z" }),
+    );
+  });
+  await page.goto("/ai/staging/");
+  await expect(page.locator(".share-link-title")).toHaveText("一時アクセスリンク");
+  await page.getByRole("button", { name: "1か月間有効なURLを発行" }).click();
+  await expect(page.getByText("新しいリンクを発行すると、いまのリンクは使えなくなります。発行しますか？")).toBeVisible();
+  await page.getByRole("button", { name: "発行する" }).click();
   const input = page.locator(".share-link-input");
   await expect(input).toBeVisible();
   await expect(input).toHaveValue("https://freddiefujiwara.com/ai/staging/#share=dummy-issued-token");
-  await expect(page.locator(".share-link-note")).toContainText("有効期限");
-  await expect(page.locator(".share-link-note")).toContainText("再発行すると、以前のリンクは無効になります");
+  await expect(page.locator(".share-link-status")).toContainText("有効なリンクがあります（");
+  await expect(page.locator(".share-link-note")).toContainText("この URL を表示できるのは発行直後だけです");
   expect(sent.some((s) => s.action === "issueShareLink")).toBeTruthy();
 });
 
@@ -1559,7 +1572,7 @@ test("ai staging temporary access link: invalid link falls back to sign-in", asy
 
   const resp = await page.goto("/ai/staging/#share=dummy-expired-token");
   expect(resp.status()).toBe(200);
-  await expect(page.getByText("Googleログインが必要です")).toBeVisible();
-  await expect(page.getByText("一時アクセスリンクが無効か、期限切れです")).toBeVisible();
+  await expect(page.getByText("Googleログインが必要です。許可されたアカウントでサインインしてください。")).toBeVisible();
+  await expect(page.getByText("この一時アクセスリンクは無効か、期限切れです。発行者に新しいリンクを依頼してください。")).toBeVisible();
   await expect(page).toHaveURL(/\/ai\/staging\/$/);
 });
