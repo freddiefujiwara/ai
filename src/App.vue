@@ -2,12 +2,12 @@
 import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
 import { GOOGLE_CLIENT_ID, API_URL } from './config.js';
 import { loadSession, saveSession, clearSession } from './lib/session.js';
-import { exchangeSession, ask, answer, result, listRequests, rename, deleteRequest } from './lib/api.js';
+import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, rename, deleteRequest } from './lib/api.js';
 import { createGroqDirectClient } from './lib/groq-direct.js';
 import { normalizeRequests, mergeMessages, threadTitle, statusLabel, shouldPoll, formatDateTime, displayTitle, normalizeEngine, engineLabel } from './lib/chat.js';
 import { loadEnginePref, saveEnginePref } from './lib/engine.js';
 import { GROQ_MODELS, loadGroqModelPref, saveGroqModelPref } from './lib/model.js';
-import { threadIdFromPath, listPath, parseRoutePath, parseRouteQuery, buildRouteUrl } from './lib/route.js';
+import { threadIdFromPath, listPath, parseRoutePath, parseRouteQuery, buildRouteUrl, parseShareTokenHash } from './lib/route.js';
 import { loadSeen, saveSeen, seedSeen, markSeen, pruneSeen, unreadIds } from './lib/seen.js';
 import { renderMarkdown } from './lib/markdown.js';
 import { buildReloadUrl, detectNewVersion } from './lib/versionCheck.js';
@@ -63,6 +63,14 @@ const signingIn = ref(false);
 const googleScriptError = ref(false);
 const bootError = ref('');
 const signinEl = ref(null);
+// 一時アクセスリンクの発行 (フッターの目立たない導線)。発行した
+// リンクは画面にだけ保持し、端末には保存しない。
+const issuingShareLink = ref(false);
+const issuedShareLink = ref('');
+const issuedShareLinkExpiresAt = ref('');
+const shareLinkError = ref('');
+const shareLinkCopied = ref(false);
+const shareLinkInputEl = ref(null);
 
 // 起動直後のデフォルト画面は翻訳パネル。会話の深リンクで開いた
 // 場合は onMounted / ログイン完了後にその会話へ切り替える。
@@ -433,6 +441,104 @@ async function onCredential(response) {
   }
 }
 
+function clearIssuedShareLink() {
+  issuedShareLink.value = '';
+  issuedShareLinkExpiresAt.value = '';
+  shareLinkError.value = '';
+  shareLinkCopied.value = false;
+}
+
+// 一時アクセスリンク (#share=<token>) で開かれたときの交換。
+// token を URL・履歴・下書きの退避先に残さないよう、交換の前に
+// replaceState で入口の URL へ置き換える。成功したら通常ログイン
+// と同じ形でセッションを保存して翻訳画面へ移り、失敗したら
+// 通常のログイン画面に短いメッセージを出す (ログイン済みだった
+// 場合もセッションを更新し、失敗時はログイン画面へ倒す)。
+async function handleShareLogin(shareToken) {
+  replaceUrl(appBase);
+  signingIn.value = true;
+  bootError.value = '';
+  pendingThreadId = null;
+  pendingRoute = null;
+  clearIssuedShareLink();
+  try {
+    if (!shareToken) throw new Error('unauthorized');
+    const data = await shareLogin(shareToken);
+    if (!data || typeof data.sessionToken !== 'string' || !data.sessionToken) {
+      throw new Error('unauthorized');
+    }
+    resetGroqClient();
+    adoptSession(data);
+    await loadList();
+    if (!session.value) return;
+    await applyScreenRoute(
+      { view: 'translate', threadId: null, engine: null, model: null, from: null, to: null },
+      { reloadList: false },
+    );
+    syncUrl(false);
+  } catch {
+    clearSession();
+    session.value = null;
+    resetGroqClient();
+    stopPolling();
+    stopTranslatePolling();
+    view.value = 'translate';
+    currentId.value = null;
+    currentStatus.value = '';
+    currentTitle.value = '';
+    messages.value = [];
+    bootError.value = '一時アクセスリンクが無効か、期限切れです。Googleログインしてください。';
+    replaceUrl(appBase);
+    nextTick(renderSigninButton);
+  } finally {
+    signingIn.value = false;
+  }
+}
+
+function onHashChange() {
+  const shareToken = parseShareTokenHash(window.location.hash);
+  if (shareToken !== null) handleShareLogin(shareToken);
+}
+
+// 一時アクセスリンクを発行して表示する (ログイン済みの所有者用)。
+// 有効期限は発行から30日で、再発行すると以前のリンクは無効に
+// なる (サーバー側の仕様)。
+async function onIssueShareLink() {
+  if (!session.value || issuingShareLink.value) return;
+  issuingShareLink.value = true;
+  shareLinkError.value = '';
+  shareLinkCopied.value = false;
+  try {
+    const data = await issueShareLink(session.value.token);
+    if (!data || typeof data.shareToken !== 'string' || !data.shareToken) {
+      throw new Error('api_error');
+    }
+    issuedShareLink.value = `${window.location.origin}${appBase}#share=${encodeURIComponent(data.shareToken)}`;
+    issuedShareLinkExpiresAt.value = data.expiresAt || '';
+  } catch (e) {
+    if (!handleAuthFailure(e)) {
+      shareLinkError.value = '一時アクセスリンクを発行できませんでした。もう一度お試しください。';
+    }
+  } finally {
+    issuingShareLink.value = false;
+  }
+}
+
+async function copyIssuedShareLink() {
+  if (!issuedShareLink.value) return;
+  try {
+    await navigator.clipboard.writeText(issuedShareLink.value);
+    shareLinkCopied.value = true;
+    shareLinkError.value = '';
+  } catch {
+    // クリップボードが使えない環境では、選択状態にして手動コピー
+    // できるようにする。
+    if (shareLinkInputEl.value) shareLinkInputEl.value.select();
+    shareLinkCopied.value = false;
+    shareLinkError.value = 'コピーできませんでした。リンクを選択してコピーしてください。';
+  }
+}
+
 function renderSigninButton() {
   const render = () => {
     if (!window.google) {
@@ -462,6 +568,7 @@ function handleAuthFailure(e) {
     clearSession();
     session.value = null;
     resetGroqClient();
+    clearIssuedShareLink();
     view.value = 'translate';
     stopPolling();
     bootError.value = 'ログインの有効期限が切れました。もう一度ログインしてください。';
@@ -474,6 +581,7 @@ function handleAuthFailure(e) {
 function signOut() {
   clearSession();
   clearDrafts();
+  clearIssuedShareLink();
   invalidateThreadLoad();
   session.value = null;
   resetGroqClient();
@@ -1386,8 +1494,16 @@ onMounted(async () => {
   restoreDrafts();
   maybeCheckForNewVersion();
   window.addEventListener('popstate', onPopState);
+  window.addEventListener('hashchange', onHashChange);
   window.addEventListener('beforeunload', onBeforeUnload);
   document.addEventListener('visibilitychange', onVisibilityChange);
+  // 一時アクセスリンクで開かれた場合は、保存済みセッションの
+  // 有無にかかわらず交換を先に行う (成功時はセッションを更新)。
+  const shareToken = parseShareTokenHash(window.location.hash);
+  if (shareToken !== null) {
+    await handleShareLogin(shareToken);
+    return;
+  }
   const initialId = routeThreadId();
   const initialRoute = readRoute();
   const saved = loadSession();
@@ -1415,6 +1531,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('popstate', onPopState);
+  window.removeEventListener('hashchange', onHashChange);
   window.removeEventListener('beforeunload', onBeforeUnload);
   document.removeEventListener('visibilitychange', onVisibilityChange);
   stopPolling();
@@ -1699,6 +1816,32 @@ onBeforeUnmount(() => {
     <footer class="site-footer">
       <div class="foot-links">
         <a href="https://freddiefujiwara.com/" target="_blank" rel="noopener">トップ <span class="arr">↗</span></a>
+      </div>
+      <div v-if="session" class="share-link-box">
+        <button
+          class="share-link-button"
+          type="button"
+          :disabled="issuingShareLink"
+          @click="onIssueShareLink"
+        >{{ issuingShareLink ? '発行しています…' : '一時アクセスリンクを発行' }}</button>
+        <div v-if="issuedShareLink" class="share-link-result">
+          <input
+            ref="shareLinkInputEl"
+            class="share-link-input"
+            type="text"
+            readonly
+            :value="issuedShareLink"
+            aria-label="一時アクセスリンク"
+            @focus="$event.target.select()"
+          />
+          <button class="ghost-btn" type="button" @click="copyIssuedShareLink">{{ shareLinkCopied ? 'コピーしました' : 'コピー' }}</button>
+          <p class="share-link-note">
+            <template v-if="issuedShareLinkExpiresAt">有効期限：{{ formatDateTime(issuedShareLinkExpiresAt) }}（発行から30日間）。</template>
+            <template v-else>発行から30日間有効です。</template>
+            再発行すると、以前のリンクは無効になります。
+          </p>
+        </div>
+        <p v-if="shareLinkError" class="error">{{ shareLinkError }}</p>
       </div>
       <p class="copy">© {{ year }} freddiefujiwara.com</p>
     </footer>

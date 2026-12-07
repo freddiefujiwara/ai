@@ -18,6 +18,12 @@
 //         既存リンクを壊さない)。
 //   (空)  翻訳画面の既定状態として扱う。
 //
+// 一時アクセスリンクはパスではなくハッシュ断片 (#share=<token>)
+// で表す (他アプリのマジックリンクと統一)。読み取りは
+// parseShareTokenHash が担い、交換後は App.vue が replaceState
+// でハッシュを消す。share セグメント自体も会話IDと衝突しない
+// よう予約語に含める。
+//
 // <engine> は muse | groq、<modelKey> は Groq モデルの短縮キー
 // (model.js の groqModelToKey / groqModelFromKey)。モデルは
 // エンジンが groq のときだけ付く。
@@ -40,7 +46,7 @@ import { TRANSLATE_LANGS, TRANSLATE_SOURCE_AUTO } from './translate.js';
 const ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 // 画面を表す予約語。これらは会話IDとしては扱わない。
-const RESERVED_SEGMENTS = ['translate', 'list', 'new'];
+const RESERVED_SEGMENTS = ['translate', 'list', 'new', 'share'];
 
 export function isThreadId(id) {
   return typeof id === 'string' && ID_PATTERN.test(id) && !RESERVED_SEGMENTS.includes(id);
@@ -206,6 +212,24 @@ export function buildRouteUrl({
   if (v === 'new') return `${b}new/${engineSegments(engine, model).join('/')}`;
   const pair = `${parseFromParam(from) || TRANSLATE_SOURCE_AUTO}-${parseToParam(to) || 'en'}`;
   return `${b}translate/${pair}/${engineSegments(engine, model).join('/')}`;
+}
+
+// 一時アクセスリンクのハッシュ断片 (#share=<token>) から token
+// を読み取る。share が無ければ null、あるが空・読めない場合は
+// 空文字 (呼び出し側が無効なリンクとして扱う)。token 中の '+'
+// を空白に変えないよう URLSearchParams は使わず、区切りだけを
+// 見て decodeURIComponent する。
+export function parseShareTokenHash(hash) {
+  if (typeof hash !== 'string' || !hash.startsWith('#')) return null;
+  const part = hash.slice(1).split('&')
+    .find((p) => p === 'share' || p.startsWith('share='));
+  if (!part) return null;
+  const value = part.startsWith('share=') ? part.slice('share='.length) : '';
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return '';
+  }
 }
 
 // ---- 旧クエリ形式 (PR #21、読み取り専用の互換) ----
