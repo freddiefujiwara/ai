@@ -1912,7 +1912,9 @@ onBeforeUnmount(() => {
       </div>
       <form class="composer" @submit.prevent="send">
         <textarea v-model="draft" rows="3" :placeholder="composerPlaceholder" :disabled="sending || threadLoading"></textarea>
-        <button class="primary-btn" type="submit" :disabled="sending || threadLoading || !draft.trim()">{{ sending ? '送信中…' : '送信' }}</button>
+        <div class="composer-actions">
+          <button class="primary-btn" type="submit" :disabled="sending || threadLoading || !draft.trim()">{{ sending ? '送信中…' : '送信' }}</button>
+        </div>
       </form>
     </template>
 
