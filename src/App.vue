@@ -128,7 +128,9 @@ function onGroqModelChange(event) {
   modelExplicit.value = true;
 }
 const composerPlaceholder = computed(() =>
-  effectiveEngine.value === 'groq' ? 'Groqへの質問を書く（即時応答）' : 'Claudeへの依頼を書く');
+  effectiveEngine.value === 'groq' ? 'Groqへの質問を書く（即時応答）'
+    : effectiveEngine.value === 'instinct' ? 'Instinctへの依頼を書く（Slack経由）'
+      : 'Claudeへの依頼を書く');
 // 翻訳パネル (DeepL 式の専用画面)。原文・訳先・訳文と実行状態を
 // ここに持ち、Groq のときはブラウザから Groq を直接呼んで即時に
 // 表示し、裏で ai-gas に登録して会話履歴に残す (直接経路が使え
@@ -339,7 +341,8 @@ watch(groqModel, () => {
 // URL の指定が最優先で、無いときは自動の既定 (autoTranslateModel)
 // に倒す。
 function applyTranslateRoute(route) {
-  translateEngine.value = route.engine || 'groq';
+  // 翻訳に instinct は無いので、URL にあっても既定の Groq に倒す。
+  translateEngine.value = route.engine === 'instinct' ? 'groq' : (route.engine || 'groq');
   translateSource.value = route.from || TRANSLATE_SOURCE_AUTO;
   translateTarget.value = route.to || 'en';
   if (route.model) {
@@ -974,13 +977,16 @@ async function refreshThread({ replace = false } = {}) {
 }
 
 // 状態に応じてポーリング間隔を切り替える。pending は5秒、
-// timeout は60秒、それ以外 (replied 等) は止める。同じ間隔で
+// timeout は60秒、それ以外 (replied 等) は止める。ただし
+// instinct は受付の短い返信の後に本回答が来るため、replied
+// でも開いている間は15秒間隔で取り直す。同じ間隔で
 // 動いていれば張り直さない。画面を離れるときの stopPolling は
 // どちらの間隔のタイマーも止める。
 function syncThreadPolling(status) {
   const ms = status === 'pending' ? PENDING_POLL_MS
     : status === 'timeout' ? TIMEOUT_POLL_MS
-    : 0;
+    : status === 'replied' && currentEngine.value === 'instinct' ? 15_000
+      : 0;
   if (ms === 0) {
     stopPolling();
     return;
@@ -1840,6 +1846,13 @@ onBeforeUnmount(() => {
           :aria-pressed="newEngine === 'groq'"
           @click="newEngine = 'groq'"
         >Groq<span class="engine-note">即時応答</span></button>
+        <button
+          type="button"
+          class="engine-option"
+          :class="{ active: newEngine === 'instinct' }"
+          :aria-pressed="newEngine === 'instinct'"
+          @click="newEngine = 'instinct'"
+        >Instinct<span class="engine-note">Slack経由・作業向き</span></button>
       </div>
       <div v-if="effectiveEngine === 'groq'" class="model-select-row">
         <label class="model-select-label" for="chat-model-select">モデル</label>

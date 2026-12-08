@@ -64,8 +64,9 @@ export function issueShareLink(sessionToken, opts) {
 }
 
 // 新しい依頼を送る。-> { ok, id, status, engine }
-// engine は 'Muse' (メール橋・非同期) か 'groq' (即時応答)。省略時は
-// サーバー側の既定 (Muse) になるので、groq のときだけ送る。
+// engine は 'Muse' (メール橋・非同期) / 'groq' (即時応答) /
+// 'instinct' (Slack 経由・非同期)。省略時はサーバー側の既定
+// (Muse) になるので、Muse 以外のときだけ送る。
 // opts.model は Groq のモデル指定 (許可リスト内のみサーバーが採用し、
 // それ以外はサーバー側の既定に倒れる)。groq の ask のときだけ送る。
 // opts.kind は会話の種別 ('translate' 等)。サーバーが種別を保存する
@@ -74,9 +75,9 @@ export function issueShareLink(sessionToken, opts) {
 export function ask(sessionToken, prompt, engine, opts = {}) {
   const { model, kind, ...rest } = opts || {};
   const body = { action: 'ask', sessionToken, prompt };
-  if (engine === 'groq') {
-    body.engine = 'groq';
-    if (model) body.model = model;
+  if (engine === 'groq' || engine === 'instinct') {
+    body.engine = engine;
+    if (engine === 'groq' && model) body.model = model;
   }
   if (kind) body.kind = kind;
   return postJson(body, rest);

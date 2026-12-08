@@ -24,7 +24,7 @@
 // でハッシュを消す。share セグメント自体も会話IDと衝突しない
 // よう予約語に含める。
 //
-// <engine> は muse | groq、<modelKey> は Groq モデルの短縮キー
+// <engine> は muse | groq | instinct、<modelKey> は Groq モデルの短縮キー
 // (model.js の groqModelToKey / groqModelFromKey)。モデルは
 // エンジンが groq のときだけ付く。
 //
@@ -85,8 +85,8 @@ export function threadIdFromPath(pathname, base) {
 // 旧クエリ共通)、書き出しは常に 'muse' にそろえる。開いた URL
 // に旧表記が残っていれば、App.vue の syncUrl が表示直後に
 // 'muse' のパスへ replaceState で置き換える。
-const ENGINE_TO_URL_SEGMENT = { Muse: 'muse', groq: 'groq' };
-const ENGINE_FROM_URL_SEGMENT = { muse: 'Muse', groq: 'groq', claude: 'Muse' };
+const ENGINE_TO_URL_SEGMENT = { Muse: 'muse', groq: 'groq', instinct: 'instinct' };
+const ENGINE_FROM_URL_SEGMENT = { muse: 'Muse', groq: 'groq', instinct: 'instinct', claude: 'Muse' };
 
 export function engineToParam(engine) {
   return ENGINE_TO_URL_SEGMENT[engine] || 'muse';
@@ -132,7 +132,7 @@ function parseEngineSegments(segs) {
   if (segs.length === 0) return { engine: null, model: null };
   const engine = parseEngineParam(segs[0]);
   if (!engine) return null;
-  if (engine === 'Muse') {
+  if (engine !== 'groq') {
     return segs.length === 1 ? { engine, model: null } : null;
   }
   if (segs.length === 1) return { engine, model: null };
@@ -189,7 +189,7 @@ export function parseRoutePath(pathname, base) {
 // だけ短縮キーで付ける。
 function engineSegments(engine, model) {
   const e = engineToParam(engine);
-  return e === 'groq' ? ['groq', groqModelToKey(model)] : ['muse'];
+  return e === 'groq' ? ['groq', groqModelToKey(model)] : [e];
 }
 
 // 現在の画面・選択状態から URL (パス) を組み立てる。値が無い・
