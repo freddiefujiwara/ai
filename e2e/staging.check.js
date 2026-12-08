@@ -107,8 +107,8 @@ test("ai staging mocked session: titles, loading UI, rename and delete", async (
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
 
-  // The default screen is the translate panel; the 一覧 tab leads to the list.
-  await page.getByRole("tab", { name: "一覧" }).click();
+  // The default screen is the translate panel; the 依頼 tab leads to the list.
+  await page.getByRole("tab", { name: "依頼" }).click();
 
   // List: an unnamed conversation shows its preview, a named one its title.
   await expect(page.locator(".req-title", { hasText: "最初の依頼文のプレビュー" })).toBeVisible();
@@ -247,8 +247,8 @@ test("ai staging long titles do not overflow at phone width", async ({ page }) =
 
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
-  // The default screen is the translate panel; the 一覧 tab leads to the list.
-  await page.getByRole("tab", { name: "一覧" }).click();
+  // The default screen is the translate panel; the 依頼 tab leads to the list.
+  await page.getByRole("tab", { name: "依頼" }).click();
   await expect(page.locator(".req-title").first()).toBeVisible();
 
   // No horizontal overflow anywhere in the document.
@@ -343,8 +343,8 @@ test("ai staging opening a thread scrolls to the latest message", async ({ page 
 
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
-  // The default screen is the translate panel; the 一覧 tab leads to the list.
-  await page.getByRole("tab", { name: "一覧" }).click();
+  // The default screen is the translate panel; the 依頼 tab leads to the list.
+  await page.getByRole("tab", { name: "依頼" }).click();
   await page.locator(".request-item").first().locator(".request-row").click();
   await expect(page.getByText("最後のメッセージです")).toBeAttached();
 
@@ -421,8 +421,8 @@ test("ai staging per-thread URLs: open, reload, back and deep link", async ({ pa
   // Open from the list: the URL becomes the thread URL.
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
-  // The default screen is the translate panel; the 一覧 tab leads to the list.
-  await page.getByRole("tab", { name: "一覧" }).click();
+  // The default screen is the translate panel; the 依頼 tab leads to the list.
+  await page.getByRole("tab", { name: "依頼" }).click();
   await page
     .locator(".request-item", { hasText: "ルート確認用の会話1" })
     .locator(".request-row")
@@ -507,8 +507,8 @@ test("ai staging list auto-refresh flags unread replies until opened", async ({ 
 
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
-  // The default screen is the translate panel; the 一覧 tab leads to the list.
-  await page.getByRole("tab", { name: "一覧" }).click();
+  // The default screen is the translate panel; the 依頼 tab leads to the list.
+  await page.getByRole("tab", { name: "依頼" }).click();
   await expect(page.locator(".req-title", { hasText: "自動更新確認用の会話" })).toBeVisible();
   await expect(page.locator(".unread-dot")).toHaveCount(0);
   await expect(page.locator(".unread-pill")).toHaveCount(0);
@@ -615,8 +615,8 @@ test("ai staging thread header refresh and reply attachments", async ({ page }) 
 
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
-  // The default screen is the translate panel; the 一覧 tab leads to the list.
-  await page.getByRole("tab", { name: "一覧" }).click();
+  // The default screen is the translate panel; the 依頼 tab leads to the list.
+  await page.getByRole("tab", { name: "依頼" }).click();
   await page
     .locator(".request-item", { hasText: "添付確認の依頼です" })
     .locator(".request-row")
@@ -716,8 +716,8 @@ test("ai staging header refresh matches reader layout and background behavior", 
 
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
-  // The default screen is the translate panel; the 一覧 tab leads to the list.
-  await page.getByRole("tab", { name: "一覧" }).click();
+  // The default screen is the translate panel; the 依頼 tab leads to the list.
+  await page.getByRole("tab", { name: "依頼" }).click();
   await expect(page.locator(".req-title", { hasText: "手動更新確認用の会話" })).toBeVisible();
 
   // Position: inside the header's session-note, not the list row.
@@ -852,7 +852,7 @@ test("ai staging translate panel: panes, swap and output", async ({ page }) => {
   await expect(page.locator(".bubble")).toHaveCount(0);
 
   // Back to the list via the 一覧 tab (the mock list is empty).
-  await page.getByRole("tab", { name: "一覧" }).click();
+  await page.getByRole("tab", { name: "依頼" }).click();
   await expect(page.getByText("まだ会話がありません")).toBeVisible();
   await expect(page.getByRole("tab", { name: "会話" })).toBeVisible();
 });
@@ -915,8 +915,8 @@ test("ai staging mocked session: replies render as markdown, sent text stays pla
 
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
-  // The default screen is the translate panel; the 一覧 tab leads to the list.
-  await page.getByRole("tab", { name: "一覧" }).click();
+  // The default screen is the translate panel; the 依頼 tab leads to the list.
+  await page.getByRole("tab", { name: "依頼" }).click();
   await page
     .locator(".request-item", { hasText: "Markdown確認の依頼です" })
     .locator(".request-row")
@@ -1111,7 +1111,7 @@ test("ai staging header tabs switch screens, drive the URL and fit at phone widt
   expect(resp.status()).toBe(200);
 
   const tabTranslate = page.getByRole("tab", { name: "翻訳" });
-  const tabList = page.getByRole("tab", { name: "一覧" });
+  const tabList = page.getByRole("tab", { name: "依頼" });
   const tabNew = page.getByRole("tab", { name: "会話" });
 
   // The tabs live inside the header, and the old tab bar is gone.
@@ -1268,7 +1268,7 @@ test("ai staging translate history: listed under the panel, excluded from the ch
 
   // The chat list holds only the ordinary conversation: the
   // translation does not appear there.
-  await page.getByRole("tab", { name: "一覧" }).click();
+  await page.getByRole("tab", { name: "依頼" }).click();
   await expect(page.locator(".request-item")).toHaveCount(1);
   await expect(page.locator(".req-title")).toContainText("履歴とは別の普通の会話");
   await expect(page.locator(".request-list")).not.toContainText("おはようございます");
@@ -1470,7 +1470,7 @@ test("ai staging delete-all: clears each kind from its own screen only", async (
   expect(sent.filter((s) => s.action === "delete")).toHaveLength(1);
 
   // The chat list is untouched by the translate delete-all.
-  await page.getByRole("tab", { name: "一覧" }).click();
+  await page.getByRole("tab", { name: "依頼" }).click();
   await expect(page.locator(".request-item")).toHaveCount(2);
 
   // Chat delete-all: one delete per conversation, then the empty state.
