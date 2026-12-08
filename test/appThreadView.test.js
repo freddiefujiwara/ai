@@ -188,3 +188,30 @@ async function openNewRequest() {
   await flush();
   el.querySelector('.new-request').click();
 }
+
+describe('back to list button', () => {
+  it('shows 「‹ 一覧」 on an open conversation and returns to the list', async () => {
+    await mountAndOpen(async () => ({
+      ok: true, id: 'c1', status: 'pending', round: 1, title: '', messages: [{ ...OUT_MSG }],
+    }));
+    const back = el.querySelector('.thread-head .back-btn');
+    expect(back).not.toBeNull();
+    expect(back.textContent).toContain('一覧');
+    back.click();
+    await flush();
+    expect(el.querySelector('.request-row')).not.toBeNull();
+    expect(el.querySelector('.thread-head')).toBeNull();
+    expect(window.location.pathname).toContain('/list');
+  });
+
+  it('shows the back button on the new-request screen too', async () => {
+    app = createApp(App);
+    app.mount(el);
+    await flush();
+    [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
+    await flush();
+    await openNewRequest();
+    await flush();
+    expect(el.querySelector('.thread-head .back-btn')).not.toBeNull();
+  });
+});

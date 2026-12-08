@@ -1146,6 +1146,10 @@ test("ai staging header tabs switch screens, drive the URL and fit at phone widt
   await expect(page.locator(".composer textarea")).toBeVisible();
   await expect(tabList).toHaveClass(/active/);
   await expect(page).toHaveURL(/\/ai\/staging\/new\/muse$/);
+  // 「‹ 一覧」 on the new-request screen returns to the list.
+  await page.getByRole("button", { name: "‹ 一覧" }).click();
+  await expect(page).toHaveURL(/\/ai\/staging\/list$/);
+  await expect(page.locator(".new-request")).toBeVisible();
 
   // Opening a conversation from the list keeps 依頼 active, and the
   // conversation gets its own URL (path carries the id).
