@@ -197,6 +197,12 @@ describe('buildRouteUrl', () => {
     expect(buildRouteUrl({
       base: '/ai/', view: 'translate', engine: 'Muse', from: 'auto', to: 'en',
     })).toBe('/ai/translate/auto-en/muse');
+    expect(buildRouteUrl({
+      base: '/ai/', view: 'translate', engine: 'instinct', from: 'ja', to: 'en',
+    })).toBe('/ai/translate/ja-en/instinct');
+    expect(parseRoutePath('/ai/translate/ja-en/instinct', '/ai/')).toEqual({
+      ...EMPTY, view: 'translate', from: 'ja', to: 'en', engine: 'instinct',
+    });
   });
 
   it('fills defaults for the translate view', () => {

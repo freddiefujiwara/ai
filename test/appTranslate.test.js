@@ -240,6 +240,62 @@ describe('translate panel', () => {
     await flush();
     expect(el.querySelector('.translate-output').textContent).toContain('10分経っても返信がありませんでした');
   });
+
+  it('offers Instinct and keeps polling past its acknowledgement until the translation lands', async () => {
+    const original = '本回答を待つ原文です';
+    const sent = buildTranslateRequest(original, { target: 'en' });
+    ask.mockImplementation(async () => ({ ok: true, id: 't7', status: 'pending', engine: 'instinct' }));
+    let calls = 0;
+    result.mockImplementation(async () => {
+      calls += 1;
+      const messages = [
+        { round: 1, direction: 'out', text: sent, at: '2026-12-08T10:00:00.000Z' },
+      ];
+      if (calls >= 2) {
+        messages.push({ round: 1, direction: 'in', text: '確認します。', at: '2026-12-08T10:00:10.000Z' });
+      }
+      if (calls >= 3) {
+        messages.push({ round: 1, direction: 'in', text: 'The real translation.', at: '2026-12-08T10:02:00.000Z' });
+      }
+      return {
+        ok: true, id: 't7', status: calls === 1 ? 'pending' : 'replied', round: 1, title: '',
+        messages,
+      };
+    });
+    await mountAndOpenPanel();
+
+    const instinctOption = [...el.querySelectorAll('.engine-option')]
+      .find((b) => b.textContent.includes('Instinct'));
+    expect(instinctOption).not.toBeUndefined();
+    instinctOption.click();
+    await flush();
+    expect(instinctOption.classList.contains('active')).toBe(true);
+    // No Groq model select for instinct.
+    expect(el.querySelector('#translate-model-select')).toBeNull();
+
+    setInput(original);
+    await flush();
+    el.querySelector('.translate-actions .primary-btn').click();
+    await flush();
+
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0][1]).toBe(sent);
+    expect(ask.mock.calls[0][2]).toBe('instinct');
+    expect(ask.mock.calls[0][3]).toEqual({ kind: 'translate' });
+    const output = el.querySelector('.translate-output');
+    expect(output.textContent).toContain('翻訳中');
+
+    // The acknowledgement shows first, but polling continues.
+    await vi.advanceTimersByTimeAsync(5000);
+    await flush();
+    expect(output.textContent).toContain('確認します。');
+
+    // The real answer replaces it on the slower replied interval.
+    await vi.advanceTimersByTimeAsync(15000);
+    await flush();
+    expect(output.textContent).toContain('The real translation.');
+    expect(output.textContent).not.toContain('確認します。');
+  });
 });
 
 describe('translate via direct Groq calls', () => {
