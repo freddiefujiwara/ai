@@ -1833,8 +1833,9 @@ onBeforeUnmount(() => {
       </section>
     </template>
 
-    <template v-else>
+    <div v-else class="thread-screen">
       <div class="thread-head">
+        <button class="ghost-btn back-btn" type="button" @click="backToList()">‹ 一覧</button>
         <span class="thread-title">{{ currentId ? title : '新しい依頼' }}</span>
         <span v-if="currentId" class="engine-chip" :class="currentEngine">{{ engineLabel(currentEngine) }}</span>
       </div>
@@ -1926,7 +1927,7 @@ onBeforeUnmount(() => {
           <button class="primary-btn" type="submit" :disabled="sending || threadLoading || !draft.trim()">{{ sending ? '送信中…' : '送信' }}</button>
         </div>
       </form>
-    </template>
+    </div>
 
     <footer class="site-footer">
       <div class="foot-links">

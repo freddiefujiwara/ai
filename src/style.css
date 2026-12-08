@@ -484,6 +484,25 @@ button.ghost.active {
   padding: 12px 20px 40px;
 }
 
+/* 会話画面: 短いスレッドでも入力欄が画面下端に来るよう、縦フレックス
+   にして入力欄を下へ寄せる (ヘッダー高さ分を引く)。フッターは画面の
+   下にスクロールで現れる。長いスレッドでは sticky で下端に残る。 */
+.thread-screen {
+  display: flex;
+  flex-direction: column;
+  min-height: calc(100dvh - 80px);
+}
+
+.thread-screen > .composer {
+  margin-top: auto;
+}
+
+.back-btn {
+  flex: none;
+  padding: 6px 12px;
+  white-space: nowrap;
+}
+
 /* 画面切替のタブ (翻訳 / 一覧 / 会話)。ヘッダーの中に収めるため
    小さめの寸法にし、見た目のトーン (トラック色のピル背景、選択中は
    surface 背景＋朱文字＋影) は reader のタブと揃える。 */
