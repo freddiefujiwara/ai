@@ -50,6 +50,44 @@ describe('renderMarkdown', () => {
     expect(html).not.toContain('alert');
   });
 
+  // Slack 経由 (instinct) の返信は改行が空白に潰れて届く:
+  // 段落は二重空白、箇条書きは「 • 」、太字は *...*。
+  it('restores paragraphs, bullets and bold in flattened Slack text', () => {
+    const html = renderMarkdown(
+      '状況です。  *品物A* 1,000円 • いいね2件 • 経緯:   1. 質問がありました   2. 回答しました • 返信待ちです  *品物B* 2,000円 • コメント0件',
+    );
+    expect(html).toContain('<strong>品物A</strong>');
+    expect(html).toContain('<strong>品物B</strong>');
+    expect(html).toContain('<li>いいね2件</li>');
+    expect(html).toContain('<li>返信待ちです</li>');
+    expect(html).toContain('<ol>');
+    expect(html).toContain('<li>質問がありました</li>');
+    expect(html).toContain('<li>回答しました</li>');
+    // 段落が分かれている (1段落に潰れていない)。
+    expect(html.match(/<p>/g).length).toBeGreaterThan(1);
+    expect(html).not.toContain('•');
+  });
+
+  it('restores flattened code fences, quotes and Slack links', () => {
+    const html = renderMarkdown(
+      '案です。  &gt; 引用の一行です。  全文: ``` 品物Aです。 ・本体 ・箱 初期化済みです。 ``` 詳しくは <https://example.com/item|出品ページ> を見てください。',
+    );
+    expect(html).toContain('<blockquote>');
+    expect(html).toContain('引用の一行です');
+    expect(html).toContain('<pre>');
+    expect(html).toContain('・本体');
+    expect(html).toContain('\n・箱');
+    expect(html).toContain('href="https://example.com/item"');
+    expect(html).toContain('出品ページ');
+    expect(html).toContain('target="_blank"');
+  });
+
+  it('keeps normal markdown italics when line breaks are present', () => {
+    const html = renderMarkdown('*斜体* です\n次の行です');
+    expect(html).toContain('<em>斜体</em>');
+    expect(html).not.toContain('<strong>斜体</strong>');
+  });
+
   it('tolerates non-string input', () => {
     expect(renderMarkdown(null)).toBe('');
     expect(renderMarkdown(undefined)).toBe('');
