@@ -914,10 +914,10 @@ function openNew() {
 // sends keep the current scroll position untouched.
 async function scrollToLatest() {
   await nextTick();
-  // 会話の末尾 (入力欄の下端) が画面の下端に来る位置へ。フッターまで
-  // 一気に下げない (短いスレッドでは動かさない)。
+  // 2ペイン: 会話の末尾 (入力欄の下端) が画面の下端に来る位置へ。
+  // フッターまで一気に下げない。1カラムは従来どおりページ末尾。
   const screenEl = document.querySelector('.thread-screen');
-  const top = screenEl
+  const top = screenEl && twoPane.value
     ? Math.max(0, Math.round(screenEl.getBoundingClientRect().bottom + window.scrollY - window.innerHeight))
     : document.documentElement.scrollHeight;
   window.scrollTo({ top, behavior: 'auto' });
