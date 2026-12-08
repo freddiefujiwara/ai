@@ -146,6 +146,10 @@ const translateOutput = ref('');
 const translateStatus = ref(''); // '' | 'pending' | 'replied' | 'timeout' | 'error'
 let translateId = null;
 let translateTimer = null;
+// 実行中の翻訳のエンジンと次回ポーリングまでの間隔。instinct は
+// 受付の短い返信の後に本回答が来るため、replied 後も取り直す。
+let translateRunEngine = '';
+let translatePollMs = 5000;
 // 翻訳履歴 (翻訳画面の下に並べる)。裏会話のうち種別が翻訳のもの
 // だけを ai-gas の list (kind=translate) で取り、各行の原文・訳文は
 // result で詰める。一覧画面 (list) 側はサーバーが翻訳を除いて
@@ -341,8 +345,7 @@ watch(groqModel, () => {
 // URL の指定が最優先で、無いときは自動の既定 (autoTranslateModel)
 // に倒す。
 function applyTranslateRoute(route) {
-  // 翻訳に instinct は無いので、URL にあっても既定の Groq に倒す。
-  translateEngine.value = route.engine === 'instinct' ? 'groq' : (route.engine || 'groq');
+  translateEngine.value = route.engine || 'groq';
   translateSource.value = route.from || TRANSLATE_SOURCE_AUTO;
   translateTarget.value = route.to || 'en';
   if (route.model) {
@@ -1037,7 +1040,7 @@ function swapTranslateLangs() {
 
 function stopTranslatePolling() {
   if (translateTimer) {
-    clearInterval(translateTimer);
+    clearTimeout(translateTimer);
     translateTimer = null;
   }
 }
@@ -1139,28 +1142,46 @@ function applyHistoryEntry(entry) {
 }
 
 // 翻訳の裏会話を1回取りに行き、決着していたら訳文を出す。
-// 戻り値は「まだ待つかどうか」。
+// 戻り値は「まだ待つかどうか」。instinct は受付の短い返信の
+// 後に本回答が来るため、replied でも最新の返信を表示しながら
+// 15秒間隔で取り直し続ける (会話画面と同じ扱い)。履歴の
+// 取り直しは訳文が変わったときだけにする。
 async function fetchTranslateOnce() {
   if (!session.value || !translateId) return false;
   try {
     const data = await result(session.value.token, translateId);
     if (data.status === 'replied') {
       const replies = (data.messages || []).filter((m) => m.direction === 'in');
-      translateOutput.value = replies.length ? replies[replies.length - 1].text : '';
+      const latest = replies.length ? replies[replies.length - 1].text : '';
+      const changed = latest !== translateOutput.value;
+      translateOutput.value = latest;
       translateStatus.value = 'replied';
-      loadTranslateHistory();
+      if (changed) loadTranslateHistory();
+      if (translateRunEngine === 'instinct') {
+        translatePollMs = 15_000;
+        return true;
+      }
       return false;
     }
     if (data.status === 'timeout') {
       translateStatus.value = 'timeout';
       return false;
     }
+    translatePollMs = 5000;
     return true;
   } catch (e) {
     if (handleAuthFailure(e)) return false;
     translateStatus.value = 'error';
     return false;
   }
+}
+
+// 次のポーリングを予約する。間隔は fetchTranslateOnce が
+// 状態に応じて translatePollMs に入れる。
+function scheduleTranslatePoll() {
+  translateTimer = setTimeout(async () => {
+    if (await fetchTranslateOnce()) scheduleTranslatePoll();
+  }, translatePollMs);
 }
 
 // 翻訳の Groq 直接経路: ブラウザから Groq を直接呼び、訳文を
@@ -1200,6 +1221,7 @@ async function runTranslate() {
   const text = translateInput.value.trim();
   if (!text || translateStatus.value === 'pending' || !session.value) return;
   stopTranslatePolling();
+  translateRunEngine = translateEngine.value;
   translateOutput.value = '';
   translateStatus.value = 'pending';
   const prompt = buildTranslateRequest(text, {
@@ -1230,11 +1252,7 @@ async function runTranslate() {
     return;
   }
   // Groq は即時に返ることもあるので、まず1回取りに行く。
-  if (await fetchTranslateOnce()) {
-    translateTimer = setInterval(async () => {
-      if (!await fetchTranslateOnce()) stopTranslatePolling();
-    }, 5000);
-  }
+  if (await fetchTranslateOnce()) scheduleTranslatePoll();
 }
 
 // 次の往復番号 (手元にある最大の round + 1)。
@@ -1692,6 +1710,13 @@ onBeforeUnmount(() => {
           :aria-pressed="translateEngine === 'groq'"
           @click="translateEngine = 'groq'"
         >Groq<span class="engine-note">即時応答</span></button>
+        <button
+          type="button"
+          class="engine-option"
+          :class="{ active: translateEngine === 'instinct' }"
+          :aria-pressed="translateEngine === 'instinct'"
+          @click="translateEngine = 'instinct'"
+        >Instinct<span class="engine-note">Slack経由・非同期</span></button>
       </div>
       <div v-if="translateEngine === 'groq'" class="model-select-row">
         <label class="model-select-label" for="translate-model-select">モデル</label>
