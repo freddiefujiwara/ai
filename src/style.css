@@ -1249,3 +1249,8 @@ button.ghost.active {
   align-items: center;
   margin: 12px 0 16px;
 }
+
+/* 一覧の先頭の「新しい依頼」ボタン。 */
+.list-new {
+  margin-bottom: 10px;
+}

@@ -62,7 +62,7 @@ async function openThread(resultImpl) {
   app = createApp(App);
   app.mount(el);
   await flush();
-  [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('一覧')).click();
+  [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
   await flush();
   el.querySelector('.request-row').click();
   await flush();

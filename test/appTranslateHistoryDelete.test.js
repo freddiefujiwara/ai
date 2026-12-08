@@ -196,7 +196,7 @@ describe('inline delete confirmation (translate history)', () => {
     // Leaving and re-entering the translate screen refetches the
     // history; the (stale) mock still returns the deleted entry,
     // but the tombstone keeps it out of the history.
-    tabNamed('一覧').click();
+    tabNamed('依頼').click();
     await flush();
     tabNamed('翻訳').click();
     await flush();

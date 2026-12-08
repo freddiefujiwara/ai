@@ -73,13 +73,13 @@ async function mount() {
   await flush();
 }
 
-describe('header tabs (翻訳 / 一覧 / 会話)', () => {
-  it('shows the three tabs inside the header with 翻訳 active on the default screen', async () => {
+describe('header tabs (翻訳 / 依頼)', () => {
+  it('shows the two tabs inside the header with 翻訳 active on the default screen', async () => {
     await mount();
-    expect(tabs().map((b) => b.textContent.trim())).toEqual(['翻訳', '一覧', '会話']);
+    expect(tabs().map((b) => b.textContent.trim())).toEqual(['翻訳', '依頼']);
     expect(tab('翻訳').classList.contains('active')).toBe(true);
     expect(tab('翻訳').getAttribute('aria-selected')).toBe('true');
-    expect(tab('一覧').classList.contains('active')).toBe(false);
+    expect(tab('依頼').classList.contains('active')).toBe(false);
     expect(el.querySelector('.translate-input')).not.toBeNull();
     // The header order is: brand, (unread pill), refresh, tabs, logout.
     const nav = el.querySelector('.site-nav');
@@ -94,20 +94,20 @@ describe('header tabs (翻訳 / 一覧 / 会話)', () => {
     expect(el.querySelector('.chat-actions')).toBeNull();
   });
 
-  it('switches screens with the tabs and moves the active state', async () => {
+  it('switches screens with the tabs and starts a new request from the list', async () => {
     await mount();
 
-    tab('一覧').click();
+    tab('依頼').click();
     await flush();
     expect(el.querySelector('.req-title')?.textContent).toContain('タブ確認用の会話');
-    expect(tab('一覧').classList.contains('active')).toBe(true);
-    expect(tab('一覧').getAttribute('aria-selected')).toBe('true');
+    expect(tab('依頼').classList.contains('active')).toBe(true);
+    expect(tab('依頼').getAttribute('aria-selected')).toBe('true');
 
-    tab('会話').click();
+    el.querySelector('.new-request').click();
     await flush();
-    expect(el.querySelector('.thread-title')?.textContent).toContain('新しい会話');
+    expect(el.querySelector('.thread-title')?.textContent).toContain('新しい依頼');
     expect(el.querySelector('.composer textarea')).not.toBeNull();
-    expect(tab('会話').classList.contains('active')).toBe(true);
+    expect(tab('依頼').classList.contains('active')).toBe(true);
 
     tab('翻訳').click();
     await flush();
@@ -115,25 +115,60 @@ describe('header tabs (翻訳 / 一覧 / 会話)', () => {
     expect(tab('翻訳').classList.contains('active')).toBe(true);
   });
 
-  it('keeps the 会話 tab active while a conversation is open', async () => {
+  it('keeps the 依頼 tab active while a conversation is open, and it leads back to the list', async () => {
     await mount();
-    tab('一覧').click();
+    tab('依頼').click();
     await flush();
     el.querySelector('.request-row').click();
     await flush();
     expect(el.textContent).toContain('返信です');
-    expect(tab('会話').classList.contains('active')).toBe(true);
-    expect(tab('一覧').classList.contains('active')).toBe(false);
+    expect(tab('依頼').classList.contains('active')).toBe(true);
+    expect(tab('翻訳').classList.contains('active')).toBe(false);
+
+    tab('依頼').click();
+    await flush();
+    expect(el.querySelector('.req-title')?.textContent).toContain('タブ確認用の会話');
   });
 
   it('logo returns to the 翻訳 tab from any screen', async () => {
     await mount();
-    tab('一覧').click();
+    tab('依頼').click();
     await flush();
     el.querySelector('.brand').click();
     await flush();
     expect(el.querySelector('.translate-input')).not.toBeNull();
     expect(tab('翻訳').classList.contains('active')).toBe(true);
+  });
+
+  it('a /ai/list deep link never shows the 翻訳 screen, even while the list is still loading', async () => {
+    let release;
+    listRequests.mockImplementation(() => new Promise((resolve) => {
+      release = () => resolve({ ok: true, requests: [{ ...THREAD }] });
+    }));
+    window.history.pushState(null, '', '/ai/list');
+    app = createApp(App);
+    app.mount(el);
+    await flush();
+    // The list is still loading: the 依頼 tab is active and the
+    // translate panel is not shown.
+    expect(tab('依頼').classList.contains('active')).toBe(true);
+    expect(tab('翻訳').classList.contains('active')).toBe(false);
+    expect(el.querySelector('.translate-input')).toBeNull();
+    expect(window.location.pathname).toBe('/ai/list');
+    release();
+    await flush();
+    expect(el.querySelector('.req-title')?.textContent).toContain('タブ確認用の会話');
+    expect(tab('依頼').classList.contains('active')).toBe(true);
+  });
+
+  it('a /ai/new deep link shows the new request screen while the list is loading', async () => {
+    listRequests.mockImplementation(() => new Promise(() => {}));
+    window.history.pushState(null, '', '/ai/new/muse');
+    app = createApp(App);
+    app.mount(el);
+    await flush();
+    expect(el.querySelector('.translate-input')).toBeNull();
+    expect(tab('依頼').classList.contains('active')).toBe(true);
   });
 
   it('header sign-out follows reader: quiet nav-logout button labelled ログアウト', async () => {

@@ -74,7 +74,7 @@ describe('list background polling and unread flags', () => {
     await flush();
     // The default screen is the translate panel; go to the list via
     // the 一覧 tab (mount fetches once, the tab navigation fetches again).
-    [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('一覧')).click();
+    [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
     await flush();
 
     // Initial load: thread shown, no unread flag yet.
@@ -138,7 +138,7 @@ describe('list background polling and unread flags', () => {
     app.mount(el);
     await flush();
     // Go to the list via the 一覧 tab (the default screen is the translate panel).
-    [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('一覧')).click();
+    [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
     await flush();
 
     // Reader places refresh in the global header's session-note area,
@@ -177,7 +177,7 @@ describe('list background polling and unread flags', () => {
     app.mount(el);
     await flush();
     // Go to the list via the 一覧 tab (the default screen is the translate panel).
-    [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('一覧')).click();
+    [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
     await flush();
     expect(mainListCalls()).toBe(2);
 
