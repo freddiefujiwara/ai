@@ -20,6 +20,8 @@ describe('engine preference', () => {
     saveEnginePref('groq', s);
     expect(s.map.get(ENGINE_PREF_KEY)).toBe('groq');
     expect(loadEnginePref(s)).toBe('groq');
+    saveEnginePref('instinct', s);
+    expect(loadEnginePref(s)).toBe('instinct');
     saveEnginePref('something-else', s);
     expect(loadEnginePref(s)).toBe('Muse');
   });

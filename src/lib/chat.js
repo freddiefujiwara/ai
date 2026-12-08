@@ -10,15 +10,19 @@ export function statusLabel(status) {
   return STATUS_LABELS[status] || String(status || '');
 }
 
-// 会話のエンジン (ai-gas の engine 列)。'groq' 以外はすべて 'Muse'
-// として扱う (engine 列が無い旧データ・旧バックエンド互換)。
+// 会話のエンジン (ai-gas の engine 列)。'groq' / 'instinct' 以外は
+// すべて 'Muse' として扱う (engine 列が無い旧データ・旧バック
+// エンド互換)。
 export const ENGINE_LABELS = {
   Muse: 'Muse',
   groq: 'Groq',
+  instinct: 'Instinct',
 };
 
 export function normalizeEngine(engine) {
-  return engine === 'groq' ? 'groq' : 'Muse';
+  if (engine === 'groq') return 'groq';
+  if (engine === 'instinct') return 'instinct';
+  return 'Muse';
 }
 
 export function engineLabel(engine) {

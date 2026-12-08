@@ -95,9 +95,11 @@ describe('engine param', () => {
   it('maps between the internal values and the URL values', () => {
     expect(engineToParam('Muse')).toBe('muse');
     expect(engineToParam('groq')).toBe('groq');
+    expect(engineToParam('instinct')).toBe('instinct');
     expect(engineToParam(null)).toBe('muse');
     expect(parseEngineParam('muse')).toBe('Muse');
     expect(parseEngineParam('groq')).toBe('groq');
+    expect(parseEngineParam('instinct')).toBe('instinct');
     expect(parseEngineParam('Muse')).toBeNull();
     expect(parseEngineParam('other')).toBeNull();
     expect(parseEngineParam(null)).toBeNull();
@@ -217,6 +219,11 @@ describe('buildRouteUrl', () => {
     expect(buildRouteUrl({
       base: '/ai/staging/', view: 'new', engine: 'groq', model: 'qwen/qwen3.8-27b',
     })).toBe('/ai/staging/new/groq/qwen');
+    expect(buildRouteUrl({ base: '/ai/', view: 'new', engine: 'instinct' }))
+      .toBe('/ai/new/instinct');
+    expect(parseRoutePath('/ai/new/instinct', '/ai/')).toEqual({
+      ...EMPTY, view: 'new', engine: 'instinct',
+    });
   });
 
   it('builds a thread URL from the path plus the engine segments', () => {
@@ -225,6 +232,11 @@ describe('buildRouteUrl', () => {
     expect(buildRouteUrl({
       base: '/ai/staging/', threadId: ID, engine: 'groq', model: 'qwen/qwen3.8-27b',
     })).toBe(`/ai/staging/${ID}/groq/qwen`);
+    expect(buildRouteUrl({ base: '/ai/', threadId: ID, engine: 'instinct' }))
+      .toBe(`/ai/${ID}/instinct`);
+    expect(parseRoutePath(`/ai/${ID}/instinct`, '/ai/')).toEqual({
+      ...EMPTY, threadId: ID, engine: 'instinct',
+    });
   });
 
   it('round-trips with parseRoutePath', () => {

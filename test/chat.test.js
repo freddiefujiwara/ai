@@ -27,26 +27,29 @@ describe('normalizeRequests', () => {
   it('returns [] for non-arrays', () => {
     expect(normalizeRequests(null)).toEqual([]);
   });
-  it('carries the engine, defaulting anything but groq to Muse', () => {
+  it('carries the engine, defaulting anything unknown to Muse', () => {
     const out = normalizeRequests([
       { id: 'a', engine: 'groq' },
       { id: 'b', engine: 'Muse' },
       { id: 'c' },
       { id: 'd', engine: 'bogus' },
+      { id: 'e', engine: 'instinct' },
     ]);
-    expect(out.map((r) => r.engine)).toEqual(['groq', 'Muse', 'Muse', 'Muse']);
+    expect(out.map((r) => r.engine)).toEqual(['groq', 'Muse', 'Muse', 'Muse', 'instinct']);
   });
 });
 
 describe('engine helpers', () => {
-  it('normalizeEngine keeps only groq', () => {
+  it('normalizeEngine keeps groq and instinct', () => {
     expect(normalizeEngine('groq')).toBe('groq');
+    expect(normalizeEngine('instinct')).toBe('instinct');
     expect(normalizeEngine('Muse')).toBe('Muse');
     expect(normalizeEngine(undefined)).toBe('Muse');
     expect(normalizeEngine(null)).toBe('Muse');
   });
-  it('engineLabel names both engines', () => {
+  it('engineLabel names all engines', () => {
     expect(engineLabel('groq')).toBe('Groq');
+    expect(engineLabel('instinct')).toBe('Instinct');
     expect(engineLabel('Muse')).toBe('Muse');
     expect(engineLabel(undefined)).toBe('Muse');
   });
