@@ -76,7 +76,16 @@ const shareLinkInputEl = ref(null);
 
 // 起動直後のデフォルト画面は翻訳パネル。会話の深リンクで開いた
 // 場合は onMounted / ログイン完了後にその会話へ切り替える。
-const view = ref('translate'); // 'list' | 'thread' | 'translate'
+// 開いた URL が一覧 (/ai/list) や新しい依頼 (/ai/new) を指すなら、
+// 最初の描画からその画面にする。一覧の取得 (遅いことがある) を
+// 待つ間だけ翻訳画面が出る、という深リンクの不具合を防ぐ。
+function initialView() {
+  const r = readRoute();
+  if (r.view === 'list') return 'list';
+  if (r.view === 'new') return 'thread';
+  return 'translate';
+}
+const view = ref(initialView()); // 'list' | 'thread' | 'translate'
 const requests = ref([]);
 const listLoading = ref(false);
 const listRefreshing = ref(false);
@@ -720,13 +729,9 @@ function refreshThreadInBackground() {
 // ヘッダーの更新ボタンの表示状態は、表示中の画面側の背景更新に合わせる。
 const refreshing = computed(() => (view.value === 'list' ? listRefreshing.value : threadRefreshing.value));
 
-// ヘッダーのタブの選択状態。タブは「翻訳」「一覧」「会話」の3つ。
-// 会話タブは新しい会話の作成画面と、開いている会話の両方を指す。
-const activeTab = computed(() => {
-  if (view.value === 'translate') return 'translate';
-  if (view.value === 'list') return 'list';
-  return 'thread';
-});
+// ヘッダーのタブの選択状態。タブは「翻訳」「依頼」の2つ。
+// 依頼タブは、依頼の一覧・開いている会話・新しい依頼のすべてを指す。
+const activeTab = computed(() => (view.value === 'translate' ? 'translate' : 'requests'));
 
 // タブの切り替えは履歴に積む (push)。会話から離れるときは URL も
 // その画面のものへ進め、再読み込みで会話が開き直さないようにする。
@@ -734,13 +739,16 @@ function goTab(tab) {
   if (tab === 'translate') {
     openTranslate();
     syncUrl(true);
-  } else if (tab === 'list') {
-    backToList();
   } else {
-    stopPolling();
-    openNew();
-    syncUrl(true);
+    backToList();
   }
+}
+
+// 一覧の「新しい依頼」ボタン。
+function goNewRequest() {
+  stopPolling();
+  openNew();
+  syncUrl(true);
 }
 
 // ヘッダーの手動更新も、定期取得と同じ背景更新を使う (reader の
@@ -1649,8 +1657,7 @@ onBeforeUnmount(() => {
       >{{ refreshing ? '更新中…' : '更新' }}</button>
       <span class="nav-tabs" role="tablist" aria-label="画面切替">
         <button type="button" role="tab" :aria-selected="activeTab === 'translate'" :class="{ active: activeTab === 'translate' }" @click="goTab('translate')">翻訳</button>
-        <button type="button" role="tab" :aria-selected="activeTab === 'list'" :class="{ active: activeTab === 'list' }" @click="goTab('list')">一覧</button>
-        <button type="button" role="tab" :aria-selected="activeTab === 'thread'" :class="{ active: activeTab === 'thread' }" @click="goTab('thread')">会話</button>
+        <button type="button" role="tab" :aria-selected="activeTab === 'requests'" :class="{ active: activeTab === 'requests' }" @click="goTab('requests')">依頼</button>
       </span>
       <button class="nav-logout" type="button" @click="signOut">ログアウト</button>
     </span>
@@ -1676,6 +1683,9 @@ onBeforeUnmount(() => {
 
     <template v-else-if="view === 'list'">
       <p v-if="listError" class="error">{{ listError }}</p>
+      <div class="list-new">
+        <button class="primary-btn new-request" type="button" @click="goNewRequest">＋ 新しい依頼</button>
+      </div>
       <div v-if="requests.length > 0" class="list-actions">
         <div v-if="confirmDeleteAllKind === 'chat'" class="delete-confirm">
           <p>すべての会話（{{ deletingAllKind === 'chat' ? deleteAllTotal : requests.length }}件）を削除しますか？メッセージもすべて削除されます。</p>
@@ -1687,7 +1697,7 @@ onBeforeUnmount(() => {
         <button v-else class="danger-btn" type="button" @click="askDeleteAll('chat')">全削除</button>
       </div>
       <p v-if="listLoading" class="meta"><span class="spinner"></span>読み込んでいます…</p>
-      <p v-else-if="requests.length === 0" class="meta">まだ会話がありません。「会話」タブから始められます。</p>
+      <p v-else-if="requests.length === 0" class="meta">まだ会話がありません。「新しい依頼」から始められます。</p>
       <ul v-else class="request-list">
         <li v-for="r in requests" :key="r.id" class="request-item">
           <div v-if="confirmDeleteId === r.id" class="delete-confirm">
@@ -1825,7 +1835,7 @@ onBeforeUnmount(() => {
 
     <template v-else>
       <div class="thread-head">
-        <span class="thread-title">{{ currentId ? title : '新しい会話' }}</span>
+        <span class="thread-title">{{ currentId ? title : '新しい依頼' }}</span>
         <span v-if="currentId" class="engine-chip" :class="currentEngine">{{ engineLabel(currentEngine) }}</span>
       </div>
       <div v-if="currentId" class="thread-actions">

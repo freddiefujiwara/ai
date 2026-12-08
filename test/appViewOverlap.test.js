@@ -82,7 +82,7 @@ async function mountToList() {
   app = createApp(App);
   app.mount(el);
   await flush();
-  tabButton('一覧').click();
+  tabButton('依頼').click();
   await flush();
 }
 
@@ -105,9 +105,9 @@ describe('view transitions while a thread is loading', () => {
     // Move to a new conversation before the load returns. The new
     // screen must be clean right away: no leftover loading spinner,
     // and the composer must be usable.
-    tabButton('会話').click();
+    await openNewRequest();
     await flush();
-    expect(el.querySelector('.thread-title')?.textContent).toContain('新しい会話');
+    expect(el.querySelector('.thread-title')?.textContent).toContain('新しい依頼');
     expect(el.querySelector('.thread-loading')).toBeNull();
     expect(el.querySelector('.thread-actions')).toBeNull();
     expect(el.querySelector('.engine-toggle')).not.toBeNull();
@@ -118,7 +118,7 @@ describe('view transitions while a thread is loading', () => {
     // neither its messages nor its timeout note may appear.
     releaseLoad();
     await flush();
-    expect(el.querySelector('.thread-title')?.textContent).toContain('新しい会話');
+    expect(el.querySelector('.thread-title')?.textContent).toContain('新しい依頼');
     expect(el.querySelectorAll('.bubble')).toHaveLength(0);
     expect(el.textContent).not.toContain('Aへの依頼です');
     expect(el.textContent).not.toContain('10分経っても返信がありませんでした');
@@ -145,7 +145,7 @@ describe('view transitions while a thread is loading', () => {
     [...el.querySelectorAll('.request-row')].find((r) => r.textContent.includes('前の会話A')).click();
     await flush();
     expect(el.querySelector('.thread-loading')).not.toBeNull();
-    tabButton('一覧').click();
+    tabButton('依頼').click();
     await flush();
     [...el.querySelectorAll('.request-row')].find((r) => r.textContent.includes('次の会話B')).click();
     await flush();
@@ -186,12 +186,19 @@ describe('view transitions while a thread is loading', () => {
     await flush();
 
     // Going to a new conversation afterwards shows a clean screen.
-    tabButton('会話').click();
+    await openNewRequest();
     await flush();
-    expect(el.querySelector('.thread-title')?.textContent).toContain('新しい会話');
+    expect(el.querySelector('.thread-title')?.textContent).toContain('新しい依頼');
     expect(el.querySelector('.thread-loading')).toBeNull();
     expect(el.querySelectorAll('.bubble')).toHaveLength(0);
     expect(el.textContent).not.toContain('Aへの依頼です');
     expect(el.textContent).not.toContain('10分経っても返信がありませんでした');
   });
 });
+
+// 新しい依頼は、依頼タブ (一覧) の「新しい依頼」ボタンから始める。
+async function openNewRequest() {
+  [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.trim() === '依頼').click();
+  await flush();
+  el.querySelector('.new-request').click();
+}

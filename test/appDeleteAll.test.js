@@ -132,7 +132,7 @@ async function mountApp() {
 
 async function mountList() {
   await mountApp();
-  tabNamed('一覧').click();
+  tabNamed('依頼').click();
   await flush();
   expect(chatItems()).toHaveLength(2);
 }
@@ -264,7 +264,7 @@ describe('delete all (translate history)', () => {
     expect(historyItems()).toHaveLength(0);
     expect(history.textContent).toContain('まだ翻訳履歴がありません');
 
-    tabNamed('一覧').click();
+    tabNamed('依頼').click();
     await flush();
     expect(chatItems()).toHaveLength(2);
   });
@@ -281,7 +281,7 @@ describe('delete all (translate history)', () => {
     // Leaving and re-entering the translate screen refetches the
     // history; the stale mock still returns the deleted entries,
     // but the tombstones keep them out.
-    tabNamed('一覧').click();
+    tabNamed('依頼').click();
     await flush();
     tabNamed('翻訳').click();
     await flush();
@@ -314,7 +314,7 @@ describe('delete all (empty states)', () => {
     expect(historyItems()).toHaveLength(0);
     expect(deleteAllButtonIn(el)).toBeUndefined();
 
-    tabNamed('一覧').click();
+    tabNamed('依頼').click();
     await flush();
     expect(chatItems()).toHaveLength(0);
     expect(el.textContent).toContain('まだ会話がありません');

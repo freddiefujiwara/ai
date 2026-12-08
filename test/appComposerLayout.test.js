@@ -62,9 +62,7 @@ async function mount() {
 describe('会話タブの入力フォームの配置', () => {
   it('puts the send button in its own row under the full-width textarea (like the 翻訳 tab)', async () => {
     await mount();
-    [...el.querySelectorAll('.site-nav .nav-tabs button')]
-      .find((b) => b.textContent.trim() === '会話')
-      .click();
+    await openNewRequest();
     await flush();
 
     const composer = el.querySelector('.composer');
@@ -81,3 +79,10 @@ describe('会話タブの入力フォームの配置', () => {
     expect(button.parentElement).not.toBe(composer);
   });
 });
+
+// 新しい依頼は、依頼タブ (一覧) の「新しい依頼」ボタンから始める。
+async function openNewRequest() {
+  [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.trim() === '依頼').click();
+  await flush();
+  el.querySelector('.new-request').click();
+}

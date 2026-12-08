@@ -69,7 +69,7 @@ function setDraft(text) {
 }
 
 async function openNewGroqThread() {
-  [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.trim() === '会話').click();
+  await openNewRequest();
   await flush();
   [...el.querySelectorAll('.engine-option')].find((b) => b.textContent.includes('Groq')).click();
   await flush();
@@ -144,7 +144,7 @@ describe('chat via direct Groq calls', () => {
     groqFake.chat.mockImplementation(async () => '続きの回答');
     groqFake.register.mockImplementation(async () => ({ ok: true, id: 'g1', status: 'replied' }));
     await mountApp();
-    [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('一覧')).click();
+    [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
     await flush();
     el.querySelector('.request-row').click();
     await flush();
@@ -215,3 +215,10 @@ describe('chat via direct Groq calls', () => {
     expect(bubbleTexts().join('\n')).toContain('ポーリングで届いた回答');
   });
 });
+
+// 新しい依頼は、依頼タブ (一覧) の「新しい依頼」ボタンから始める。
+async function openNewRequest() {
+  [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.trim() === '依頼').click();
+  await flush();
+  el.querySelector('.new-request').click();
+}

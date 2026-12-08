@@ -92,7 +92,7 @@ describe('URL carries the view and the selections as a path', () => {
   it('opens the list directly from /ai/list', async () => {
     await mountAt('/ai/list');
     expect(el.querySelector('.req-title')?.textContent).toContain('URL確認用の会話');
-    expect(tab('一覧').classList.contains('active')).toBe(true);
+    expect(tab('依頼').classList.contains('active')).toBe(true);
     expect(window.location.pathname).toBe('/ai/list');
   });
 
@@ -110,13 +110,13 @@ describe('URL carries the view and the selections as a path', () => {
 
   it('restores the new-conversation engine and model from the path and syncs the pref', async () => {
     await mountAt('/ai/new/groq/20b');
-    expect(el.querySelector('.thread-title')?.textContent).toContain('新しい会話');
+    expect(el.querySelector('.thread-title')?.textContent).toContain('新しい依頼');
     const groq = [...el.querySelectorAll('.engine-option')]
       .find((b) => b.textContent.includes('Groq'));
     expect(groq.classList.contains('active')).toBe(true);
     expect(el.querySelector('#chat-model-select').value).toBe('openai/gpt-oss-20b');
     expect(localStorage.getItem('ai:groq-model:v1')).toBe('openai/gpt-oss-20b');
-    expect(tab('会話').classList.contains('active')).toBe(true);
+    expect(tab('依頼').classList.contains('active')).toBe(true);
   });
 
   it('selection changes replace the path (no history growth) and sync the model pref', async () => {
@@ -154,7 +154,7 @@ describe('URL carries the view and the selections as a path', () => {
   it('tab switches push history; opening a conversation gives it its own URL', async () => {
     await mountAt('/ai/');
     const before = window.history.length;
-    tab('一覧').click();
+    tab('依頼').click();
     await flush();
     expect(window.history.length).toBe(before + 1);
     expect(window.location.pathname).toBe('/ai/list');
@@ -168,7 +168,7 @@ describe('URL carries the view and the selections as a path', () => {
 
   it('popstate restores the screen and the selections', async () => {
     await mountAt('/ai/translate/ja-zh/muse');
-    tab('一覧').click();
+    tab('依頼').click();
     await flush();
     expect(el.querySelector('.req-title')).not.toBeNull();
 
@@ -189,7 +189,7 @@ describe('URL carries the view and the selections as a path', () => {
     window.dispatchEvent(new PopStateEvent('popstate'));
     await flush();
     expect(el.textContent).toContain('返信です');
-    expect(tab('会話').classList.contains('active')).toBe(true);
+    expect(tab('依頼').classList.contains('active')).toBe(true);
   });
 
   it('a thread deep link applies the model from the path over the pref', async () => {
@@ -320,7 +320,7 @@ describe('legacy /claude path segments migrate to /muse', () => {
 
   it('rewrites the new-conversation path on load', async () => {
     await mountAt('/ai/new/claude');
-    expect(el.querySelector('.thread-title')?.textContent).toContain('新しい会話');
+    expect(el.querySelector('.thread-title')?.textContent).toContain('新しい依頼');
     expect(window.location.pathname).toBe('/ai/new/muse');
   });
 

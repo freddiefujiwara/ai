@@ -71,7 +71,7 @@ describe('groq model select in chat', () => {
     app = createApp(App);
     app.mount(el);
     await flush();
-    [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.trim() === '会話').click();
+    await openNewRequest();
     await flush();
 
     // Muse (the default engine) has no model select.
@@ -118,7 +118,7 @@ describe('groq model select in chat', () => {
     app.mount(el);
     await flush();
     // The default screen is the translate panel; go to the list via the 一覧 tab.
-    [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('一覧')).click();
+    [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
     await flush();
     el.querySelector('.request-row').click();
     await flush();
@@ -137,3 +137,10 @@ describe('groq model select in chat', () => {
     expect(localStorage.getItem('ai:groq-model:v1')).toBe('qwen/qwen3.8-27b');
   });
 });
+
+// 新しい依頼は、依頼タブ (一覧) の「新しい依頼」ボタンから始める。
+async function openNewRequest() {
+  [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.trim() === '依頼').click();
+  await flush();
+  el.querySelector('.new-request').click();
+}

@@ -74,7 +74,7 @@ async function mountList() {
   app.mount(el);
   await flush();
   // The default screen is the translate panel; go to the list via the 一覧 tab.
-  [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('一覧')).click();
+  [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
   await flush();
   expect(items()).toHaveLength(2);
 }
