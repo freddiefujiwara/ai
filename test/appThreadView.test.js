@@ -247,3 +247,45 @@ describe('conversation stays visible while it refreshes', () => {
     expect(el.querySelector('.error')).toBeNull();
   });
 });
+
+describe('muse-like interactions', () => {
+  it('groups the list by date and filters it with the search box', async () => {
+    const today = new Date().toISOString();
+    listRequests.mockImplementation(async () => ({ ok: true, requests: [
+      { ...THREAD, id: 'a', preview: '今日の依頼です', last_activity_at: today, created_at: today },
+      { ...THREAD, id: 'b', preview: '古い依頼です', last_activity_at: '2020-01-01T00:00:00.000Z', created_at: '2020-01-01T00:00:00.000Z' },
+    ] }));
+    result.mockImplementation(async () => ({ ok: true, id: 'a', status: 'replied', round: 1, title: '', messages: [] }));
+    app = createApp(App);
+    app.mount(el);
+    await flush();
+    [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
+    await flush();
+    const labels = [...el.querySelectorAll('.list-group-label')].map((l) => l.textContent);
+    expect(labels).toEqual(['今日', 'それ以前']);
+    const input = el.querySelector('.list-search');
+    input.value = '古い';
+    input.dispatchEvent(new Event('input'));
+    await flush();
+    expect(el.querySelectorAll('.request-item').length).toBe(1);
+    expect(el.textContent).toContain('古い依頼です');
+  });
+
+  it('shows the waiting dots while a reply is pending', async () => {
+    await mountAndOpen(async () => ({ ok: true, id: 'c1', status: 'pending', round: 1, title: '', messages: [{ ...OUT_MSG }] }));
+    expect(el.querySelector('.pending-note .typing-dots')).not.toBeNull();
+  });
+
+  it('Ctrl+Enter sends from the composer, Enter alone does not on narrow screens', async () => {
+    await mountAndOpen(async () => ({ ok: true, id: 'c1', status: 'replied', round: 1, title: '', messages: [{ ...OUT_MSG }] }));
+    const ta = el.querySelector('.composer textarea');
+    ta.value = 'こんにちは';
+    ta.dispatchEvent(new Event('input'));
+    const plain = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    ta.dispatchEvent(plain);
+    expect(plain.defaultPrevented).toBe(false);
+    const ctrl = new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true });
+    ta.dispatchEvent(ctrl);
+    expect(ctrl.defaultPrevented).toBe(true);
+  });
+});

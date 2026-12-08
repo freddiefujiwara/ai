@@ -99,6 +99,8 @@ if (wideMql) {
 }
 const view = ref(initialView()); // 'list' | 'thread' | 'translate'
 const requests = ref([]);
+const listQuery = ref(''); // サイドバー/一覧の絞り込み (端末内のみ)
+
 const listLoading = ref(false);
 const listLoadedOnce = ref(false); // 一覧を一度でも取得できたか (以降は読み込み表示で一覧を隠さない)
 const listRefreshing = ref(false);
@@ -201,6 +203,18 @@ const effectiveTranslateSource = computed(() =>
     : (detectedLang.value || lastTranslateSource.value));
 const messages = ref([]);
 const draft = ref('');
+
+// Enter で送信 / Shift+Enter で改行 (デスクトップ幅)。日本語変換中の
+// Enter は確定なので送信しない。スマホ幅の Enter は改行のまま。
+// Ctrl/⌘+Enter はどの幅でも送信。
+function onComposerKeydown(e) {
+  if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+  const modified = e.metaKey || e.ctrlKey;
+  if (modified || (isWide.value && !e.shiftKey && !e.altKey)) {
+    e.preventDefault();
+    send();
+  }
+}
 const sending = ref(false);
 const threadError = ref('');
 const threadLoading = ref(false);
@@ -764,6 +778,37 @@ function refreshThreadInBackground() {
 
 // ヘッダーの更新ボタンの表示状態は、表示中の画面側の背景更新に合わせる。
 const refreshing = computed(() => (view.value === 'list' ? listRefreshing.value : threadRefreshing.value));
+// 一覧の表示行: 絞り込み後、最終更新の日付でグルーピングする
+// (今日 / 昨日 / 過去7日 / それ以前)。ラベル行と依頼行が交互に並ぶ。
+function dateGroupLabel(iso, now = new Date()) {
+  const t = new Date(iso);
+  if (Number.isNaN(t.getTime())) return 'それ以前';
+  const startOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Math.round((startOf(now) - startOf(t)) / 86_400_000);
+  if (days <= 0) return '今日';
+  if (days === 1) return '昨日';
+  if (days <= 7) return '過去7日';
+  return 'それ以前';
+}
+const filteredRequests = computed(() => {
+  const q = listQuery.value.trim().toLowerCase();
+  if (!q) return requests.value;
+  return requests.value.filter((r) => `${displayTitle(r)} ${r.preview || ''}`.toLowerCase().includes(q));
+});
+const listRows = computed(() => {
+  const rows = [];
+  let last = '';
+  for (const r of filteredRequests.value) {
+    const label = dateGroupLabel(r.last_activity_at || r.created_at);
+    if (label !== last) {
+      rows.push({ type: 'label', key: `label-${label}`, label });
+      last = label;
+    }
+    rows.push({ type: 'item', key: r.id, r });
+  }
+  return rows;
+});
+
 // 2ペイン表示中か (依頼タブ かつ デスクトップ幅)。
 const twoPane = computed(() => isWide.value && view.value !== 'translate');
 // 2ペインのサイドバーの更新: 一覧と、開いている会話をまとめて取り直す。
@@ -912,16 +957,34 @@ function openNew() {
 // After the initial load of a thread, land on the latest message
 // (chat-style). Only openThread calls this: polling refreshes and
 // sends keep the current scroll position untouched.
-async function scrollToLatest() {
-  await nextTick();
-  // 2ペイン: 会話の末尾 (入力欄の下端) が画面の下端に来る位置へ。
+function latestTop() {
+  // 2ペイン: 会話の末尾 (入力欄の下端) が画面の下端に来る位置。
   // フッターまで一気に下げない。1カラムは従来どおりページ末尾。
   const screenEl = document.querySelector('.thread-screen');
-  const top = screenEl && twoPane.value
-    ? Math.max(0, Math.round(screenEl.getBoundingClientRect().bottom + window.scrollY - window.innerHeight))
-    : document.documentElement.scrollHeight;
-  window.scrollTo({ top, behavior: 'auto' });
+  if (screenEl && twoPane.value) {
+    return Math.max(0, Math.round(screenEl.getBoundingClientRect().bottom + window.scrollY - window.innerHeight));
+  }
+  return document.documentElement.scrollHeight;
 }
+
+// 最新付近にいるか。新しい返信が来たとき、最下部付近にいる場合だけ
+// 自動で追従し、離れて読んでいる場合は動かさず「最新へ」を出す。
+const atLatest = ref(true);
+function updateAtLatest() {
+  if (view.value !== 'thread') return;
+  atLatest.value = window.scrollY >= latestTop() - 200;
+}
+
+async function scrollToLatest() {
+  await nextTick();
+  window.scrollTo({ top: latestTop(), behavior: 'auto' });
+  atLatest.value = true;
+}
+
+watch(() => displayMessages.value.length, async (n, prev) => {
+  if (view.value !== 'thread' || threadLoading.value || !(n > prev) || prev === 0) return;
+  if (atLatest.value) await scrollToLatest();
+});
 
 // push=false は「URLは既にその会話を指している」呼び出し用
 // (深リンク起動・ログイン直後・popstate)。存在しない会話だった場合は
@@ -1652,6 +1715,7 @@ function onAttachmentError(e) {
 }
 
 onMounted(async () => {
+  window.addEventListener('scroll', updateAtLatest, { passive: true });
   restoreDrafts();
   maybeCheckForNewVersion();
   window.addEventListener('popstate', onPopState);
@@ -1691,6 +1755,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener('scroll', updateAtLatest);
   if (wideMql) {
     if (wideMql.removeEventListener) wideMql.removeEventListener('change', onWideChange);
     else if (wideMql.removeListener) wideMql.removeListener(onWideChange);
@@ -1873,6 +1938,7 @@ onBeforeUnmount(() => {
       <div class="list-new">
         <button class="primary-btn new-request" type="button" @click="goNewRequest">＋ 新しい依頼</button>
       </div>
+      <input v-if="requests.length > 0" v-model="listQuery" class="list-search" type="search" placeholder="依頼を検索" aria-label="依頼を検索" />
       <div v-if="requests.length > 0" class="list-actions">
         <div v-if="confirmDeleteAllKind === 'chat'" class="delete-confirm">
           <p>すべての会話（{{ deletingAllKind === 'chat' ? deleteAllTotal : requests.length }}件）を削除しますか？メッセージもすべて削除されます。</p>
@@ -1889,31 +1955,35 @@ onBeforeUnmount(() => {
       </div>
       <p v-if="listLoading" class="meta"><span class="spinner"></span>読み込んでいます…</p>
       <p v-else-if="requests.length === 0" class="meta">まだ会話がありません。「新しい依頼」から始められます。</p>
+      <p v-else-if="filteredRequests.length === 0" class="meta">該当する依頼がありません。</p>
       <ul v-else class="request-list">
-        <li v-for="r in requests" :key="r.id" class="request-item" :class="{ current: twoPane && view === 'thread' && r.id === currentId }">
-          <div v-if="confirmDeleteId === r.id" class="delete-confirm">
+        <template v-for="row in listRows" :key="row.key">
+        <li v-if="row.type === 'label'" class="list-group-label">{{ row.label }}</li>
+        <li v-else class="request-item" :class="{ current: twoPane && view === 'thread' && row.r.id === currentId }">
+          <div v-if="confirmDeleteId === row.r.id" class="delete-confirm">
             <p>この会話を削除しますか？メッセージもすべて削除されます。</p>
             <div class="delete-confirm-actions">
-              <button class="danger-btn" type="button" :disabled="deletingId === r.id" @click="doDelete(r.id)">{{ deletingId === r.id ? '削除中...' : '本当に削除' }}</button>
-              <button class="ghost-btn" type="button" :disabled="deletingId === r.id" @click="cancelDelete">キャンセル</button>
+              <button class="danger-btn" type="button" :disabled="deletingId === row.r.id" @click="doDelete(row.r.id)">{{ deletingId === row.r.id ? '削除中...' : '本当に削除' }}</button>
+              <button class="ghost-btn" type="button" :disabled="deletingId === row.r.id" @click="cancelDelete">キャンセル</button>
             </div>
           </div>
           <template v-else>
-            <button class="request-row" type="button" :aria-current="twoPane && view === 'thread' && r.id === currentId ? 'true' : null" @click="openThread(r.id)">
-              <span v-if="unreadIdSet.has(r.id)" class="unread-dot" aria-label="未読の返信"></span>
+            <button class="request-row" type="button" :aria-current="twoPane && view === 'thread' && row.r.id === currentId ? 'true' : null" @click="openThread(row.r.id)">
+              <span v-if="unreadIdSet.has(row.r.id)" class="unread-dot" aria-label="未読の返信"></span>
               <span class="req-main">
-                <span class="req-title">{{ displayTitle(r) }}</span>
+                <span class="req-title">{{ displayTitle(row.r) }}</span>
                 <span class="req-sub">
-                  <span class="status-chip" :class="r.status">{{ statusLabel(r.status) }}</span>
-                  <span class="engine-chip" :class="r.engine">{{ engineLabel(r.engine) }}</span>
-                  <span>{{ formatDateTime(r.created_at) }}</span>
-                  <span class="req-meta">往復 {{ r.round }}</span>
+                  <span class="status-chip" :class="row.r.status">{{ statusLabel(row.r.status) }}</span>
+                  <span class="engine-chip" :class="row.r.engine">{{ engineLabel(row.r.engine) }}</span>
+                  <span>{{ formatDateTime(row.r.created_at) }}</span>
+                  <span class="req-meta">往復 {{ row.r.round }}</span>
                 </span>
               </span>
             </button>
-            <button class="danger-btn" type="button" @click="askDeleteFromList(r)">削除</button>
+            <button class="danger-btn" type="button" @click="askDeleteFromList(row.r)">削除</button>
           </template>
         </li>
+        </template>
       </ul>
           </aside>
       <div v-if="view === 'thread'" class="req-pane">
@@ -1974,7 +2044,7 @@ onBeforeUnmount(() => {
           </span>
         </div>
       </div>
-      <p v-if="isPending && !threadLoading" class="pending-note"><span class="spinner"></span>返信を待っています（目安1〜2分、最大10分）</p>
+      <p v-if="isPending && !threadLoading" class="pending-note"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>返信を待っています（目安1〜2分、最大10分）</p>
       <p v-if="currentStatus === 'timeout' && !threadLoading" class="error">返信がまだ届いていません。届き次第、ここに表示されます。</p>
       <div v-if="!currentId" class="engine-toggle" role="group" aria-label="相手のAIを選ぶ">
         <button
@@ -2005,8 +2075,9 @@ onBeforeUnmount(() => {
           <option v-for="m in GROQ_MODELS" :key="m.value" :value="m.value">{{ m.label }}</option>
         </select>
       </div>
+      <button v-if="!atLatest && displayMessages.length > 0" class="to-latest" type="button" aria-label="最新へ" @click="scrollToLatest">↓ 最新へ</button>
       <form class="composer" @submit.prevent="send">
-        <textarea v-model="draft" rows="3" :placeholder="composerPlaceholder" :disabled="sending || threadLoading"></textarea>
+        <textarea v-model="draft" rows="3" :placeholder="composerPlaceholder" :disabled="sending || threadLoading" @keydown="onComposerKeydown"></textarea>
         <div class="composer-actions">
           <button class="primary-btn" type="submit" :disabled="sending || threadLoading || !draft.trim()">{{ sending ? '送信中…' : '送信' }}</button>
         </div>
