@@ -217,6 +217,9 @@ const editingTitle = ref(false);
 const titleDraft = ref('');
 const savingTitle = ref(false);
 let pollTimer = null;
+// 詳細の取得 (result) が応答待ちの間は、ポーリングから次の取得を
+// 重ねて呼ばない。応答が遅いと取得が積み重なって遅くなるため。
+let threadFetchesInFlight = 0;
 let pollIntervalMs = 0;
 // 会話のポーリング間隔: 返信待ち (pending) は5秒、タイムアウト後は
 // 60秒の低頻度。バックエンドはタイムアウト後も24時間は返信を
@@ -953,6 +956,7 @@ async function refreshThread({ replace = false } = {}) {
   const targetId = currentId.value;
   const seq = threadLoadSeq;
   const stale = () => seq !== threadLoadSeq || currentId.value !== targetId;
+  threadFetchesInFlight += 1;
   try {
     const data = await result(session.value.token, targetId);
     if (stale()) return { ok: false, notFound: false };
@@ -976,7 +980,15 @@ async function refreshThread({ replace = false } = {}) {
     if (stale()) return { ok: false, notFound: false };
     threadError.value = '会話を取得できませんでした。';
     return { ok: false, notFound: e && e.message === 'request not found' };
+  } finally {
+    threadFetchesInFlight -= 1;
   }
+}
+
+// ポーリング用。前の取得が終わっていなければ今回は見送る。
+function pollThread() {
+  if (threadFetchesInFlight > 0) return undefined;
+  return refreshThread();
 }
 
 // 状態に応じてポーリング間隔を切り替える。pending は5秒、
@@ -997,7 +1009,7 @@ function syncThreadPolling(status) {
   if (pollTimer && pollIntervalMs === ms) return;
   stopPolling();
   pollIntervalMs = ms;
-  pollTimer = setInterval(refreshThread, ms);
+  pollTimer = setInterval(pollThread, ms);
 }
 
 function stopPolling() {
@@ -1263,6 +1275,12 @@ function nextRound() {
 // 送信文と回答文を、その場の表示用に手元へ足す (楽観表示)。
 // サーバー側の内容との揃え直しは refreshThread({replace:true})
 // が担う。
+function appendLocalOut(text, round) {
+  messages.value = mergeMessages(messages.value, [
+    { round, direction: 'out', text, at: new Date().toISOString() },
+  ]);
+}
+
 function appendLocalExchange(text, answerText, round) {
   const at = new Date().toISOString();
   messages.value = mergeMessages(messages.value, [
@@ -1327,6 +1345,7 @@ async function send() {
   threadError.value = '';
   try {
     const engine = currentId.value ? currentEngine.value : newEngine.value;
+    let sentRound = 1;
     // Groq の会話は、まずブラウザから直接呼ぶ経路を試す。
     if (engine === 'groq' && await tryDirectChat(text)) {
       draft.value = '';
@@ -1345,6 +1364,7 @@ async function send() {
       // 新しい会話はIDが発行された時点で、その会話のURLにする。
       syncUrl(true);
       draft.value = '';
+      sentRound = Number(data.round) || 1;
       // ask の応答に回答文が含まれていれば、result を取り直さず
       // その場で表示する (Groq の新しいバックエンド)。
       if (typeof data.answer === 'string' && data.answer) {
@@ -1365,8 +1385,13 @@ async function send() {
         currentStatus.value = 'replied';
         return;
       }
+      sentRound = Number(data.round) || nextRound();
     }
-    await refreshThread();
+    // 送信ボタンは answer/ask の応答で解放する。最後の取り直しは
+    // 待たず、裏で実行してサーバー側の内容へ揃え直す
+    // (refreshThread は内部で失敗を処理するので戻り値は不要)。
+    appendLocalOut(text, sentRound);
+    void refreshThread({ replace: true });
   } catch (e) {
     if (!handleAuthFailure(e)) threadError.value = '送信できませんでした。もう一度お試しください。';
   } finally {
