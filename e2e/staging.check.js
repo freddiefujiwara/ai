@@ -725,8 +725,8 @@ test("ai staging header refresh matches reader layout and background behavior", 
   await expect(refresh).toBeVisible();
   await expect(refresh).toHaveText("更新");
   await expect(page.locator(".nav-tabs .nav-refresh")).toHaveCount(0);
-  // The tab group holds only the three tabs (no refresh button).
-  await expect(page.locator(".site-nav .nav-tabs button")).toHaveCount(3);
+  // The tab group holds only the two tabs (no refresh button).
+  await expect(page.locator(".site-nav .nav-tabs button")).toHaveCount(2);
 
   // The reply lands; a manual refresh picks it up in the background.
   state.requests = [
@@ -854,7 +854,7 @@ test("ai staging translate panel: panes, swap and output", async ({ page }) => {
   // Back to the list via the 一覧 tab (the mock list is empty).
   await page.getByRole("tab", { name: "依頼" }).click();
   await expect(page.getByText("まだ会話がありません")).toBeVisible();
-  await expect(page.getByRole("tab", { name: "会話" })).toBeVisible();
+  await expect(page.locator(".new-request")).toBeVisible();
 });
 
 // Replies are rendered as Markdown (marked + DOMPurify): structure in
@@ -1018,7 +1018,8 @@ test("ai staging groq model select in chat and translate panel", async ({ page }
 
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
-  await page.getByRole("tab", { name: "会話" }).click();
+  await page.getByRole("tab", { name: "依頼" }).click();
+  await page.locator(".new-request").click();
 
   // Muse (default engine): no model select anywhere.
   await expect(page.locator("#chat-model-select")).toHaveCount(0);
@@ -1112,10 +1113,9 @@ test("ai staging header tabs switch screens, drive the URL and fit at phone widt
 
   const tabTranslate = page.getByRole("tab", { name: "翻訳" });
   const tabList = page.getByRole("tab", { name: "依頼" });
-  const tabNew = page.getByRole("tab", { name: "会話" });
 
   // The tabs live inside the header, and the old tab bar is gone.
-  await expect(page.locator(".site-nav .nav-tabs button")).toHaveCount(3);
+  await expect(page.locator(".site-nav .nav-tabs button")).toHaveCount(2);
   await expect(page.locator(".view-tabs")).toHaveCount(0);
 
   // Default screen: 翻訳 tab active, panel shown, and the state is
@@ -1140,20 +1140,20 @@ test("ai staging header tabs switch screens, drive the URL and fit at phone widt
   await expect(tabList).toHaveClass(/active/);
   await expect(page).toHaveURL(/\/ai\/staging\/list$/);
 
-  // 会話 tab: the new-conversation composer, tab active, URL follows.
-  await tabNew.click();
-  await expect(page.locator(".thread-title")).toHaveText("新しい会話");
+  // 新しい依頼 button on the list: the composer, 依頼 tab stays active, URL follows.
+  await page.locator(".new-request").click();
+  await expect(page.locator(".thread-title")).toHaveText("新しい依頼");
   await expect(page.locator(".composer textarea")).toBeVisible();
-  await expect(tabNew).toHaveClass(/active/);
+  await expect(tabList).toHaveClass(/active/);
   await expect(page).toHaveURL(/\/ai\/staging\/new\/muse$/);
 
-  // Opening a conversation from the list activates 会話, and the
+  // Opening a conversation from the list keeps 依頼 active, and the
   // conversation gets its own URL (path carries the id).
   await tabList.click();
   await page.locator(".request-item").first().locator(".request-row").click();
   await expect(page.getByText("タブ確認の返信です")).toBeVisible();
-  await expect(tabNew).toHaveClass(/active/);
-  await expect(tabList).not.toHaveClass(/active/);
+  await expect(tabList).toHaveClass(/active/);
+  await expect(tabTranslate).not.toHaveClass(/active/);
   await expect(page).toHaveURL(/\/ai\/staging\/tab-1/);
 
   // Browser back returns to the list (popstate restores the view).
