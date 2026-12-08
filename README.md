@@ -1,6 +1,6 @@
 # ai
 
-A private web app for chatting with Claude (through Muse) or Groq. The app now lives at [freddiefujiwara.com/ai/](https://freddiefujiwara.com/ai/). It used to live at `/muse`. The old path does not redirect.
+A private web app for chatting with Muse or Groq. The app now lives at [freddiefujiwara.com/ai/](https://freddiefujiwara.com/ai/). It used to live at `/muse`. The old path does not redirect.
 
 - The app uses Vue 3 and Vite. It shares design tokens and a staging banner with `/reader` and `/xuexi`.
 - Only the owner's Google account can sign in, or the owner can issue a temporary access link (`/ai/#share=<token>`, valid for 30 days; issuing a new one invalidates the old one). The `exchange_session` action in `ai-gas` checks the Google ID token and returns a 30-day session; `shareLogin` exchanges a temporary access token for the same kind of session.

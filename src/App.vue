@@ -130,7 +130,7 @@ function onGroqModelChange(event) {
 const composerPlaceholder = computed(() =>
   effectiveEngine.value === 'groq' ? 'Groqへの質問を書く（即時応答）'
     : effectiveEngine.value === 'instinct' ? 'Instinctへの依頼を書く（Slack経由）'
-      : 'Claudeへの依頼を書く');
+      : 'Museへの依頼を書く');
 // 翻訳パネル (DeepL 式の専用画面)。原文・訳先・訳文と実行状態を
 // ここに持ち、Groq のときはブラウザから Groq を直接呼んで即時に
 // 表示し、裏で ai-gas に登録して会話履歴に残す (直接経路が使え
