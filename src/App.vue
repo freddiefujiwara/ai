@@ -85,9 +85,22 @@ function initialView() {
   if (r.view === 'new') return 'thread';
   return 'translate';
 }
+// デスクトップ幅 (900px以上) では「依頼」を2ペイン (左: 一覧 / 右: 会話)
+// で表示する。スマホ幅は従来どおり1カラムで画面を切り替える。
+const WIDE_QUERY = '(min-width: 900px)';
+const wideMql = typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia(WIDE_QUERY) : null;
+const isWide = ref(!!(wideMql && wideMql.matches));
+function onWideChange(e) {
+  isWide.value = e.matches;
+}
+if (wideMql) {
+  if (wideMql.addEventListener) wideMql.addEventListener('change', onWideChange);
+  else if (wideMql.addListener) wideMql.addListener(onWideChange);
+}
 const view = ref(initialView()); // 'list' | 'thread' | 'translate'
 const requests = ref([]);
 const listLoading = ref(false);
+const listLoadedOnce = ref(false); // 一覧を一度でも取得できたか (以降は読み込み表示で一覧を隠さない)
 const listRefreshing = ref(false);
 const listError = ref('');
 
@@ -191,6 +204,15 @@ const draft = ref('');
 const sending = ref(false);
 const threadError = ref('');
 const threadLoading = ref(false);
+// 会話ごとの最後に取得した内容。開き直したときはこれを先に表示し、
+// 読み込み表示は出さずに背景で取り直す (stale-while-revalidate)。
+const threadCache = new Map();
+const THREAD_CACHE_MAX = 30;
+function cacheThread(id, entry) {
+  threadCache.delete(id);
+  threadCache.set(id, entry);
+  while (threadCache.size > THREAD_CACHE_MAX) threadCache.delete(threadCache.keys().next().value);
+}
 const threadRefreshing = ref(false);
 let threadRefreshInFlight = null;
 // 会話の読み込みの世代。スレッド画面は新規会話とテンプレートを
@@ -240,7 +262,7 @@ const TIMEOUT_POLL_MS = 60_000;
 // 60秒間隔で裏で取り直し、しばらく裏に回って戻ってきたときも
 // (60秒を超えていたら) その場で取り直す。どちらも画面を
 // ブロックせず、実行中にもう一度呼ばれたら同じ Promise を返す。
-const LIST_REFRESH_MS = 60_000;
+const LIST_REFRESH_MS = 20_000; // 一覧の定期更新 (表示中のみ)。即時性重視で20秒。
 let listPollTimer = null;
 let listRefreshInFlight = null;
 let listHiddenAt = 0;
@@ -519,6 +541,9 @@ async function handleShareLogin(shareToken) {
     } else {
       clearSession();
       session.value = null;
+      requests.value = [];
+      listLoadedOnce.value = false;
+      threadCache.clear();
       resetGroqClient();
       stopPolling();
       stopTranslatePolling();
@@ -620,6 +645,9 @@ function handleAuthFailure(e) {
   if (e && e.message === 'unauthorized') {
     clearSession();
     session.value = null;
+    requests.value = [];
+    listLoadedOnce.value = false;
+    threadCache.clear();
     resetGroqClient();
     clearIssuedShareLink();
     view.value = 'translate';
@@ -637,6 +665,9 @@ function signOut() {
   clearIssuedShareLink();
   invalidateThreadLoad();
   session.value = null;
+  requests.value = [];
+  listLoadedOnce.value = false;
+  threadCache.clear();
   resetGroqClient();
   view.value = 'translate';
   currentId.value = null;
@@ -679,6 +710,10 @@ function applyList(data) {
 // (認証切れだけは従来どおりサインイン画面へ倒す)。
 async function loadList({ background = false } = {}) {
   if (!session.value) return;
+  // 一度でも一覧を取得できたら、以降の取得 (一覧への遷移・タブ切替・
+  // 戻る) は背景更新と同じ扱いにする。読み込み表示は本当の初回だけで、
+  // 既存の一覧は表示したまま中身を差し替え、失敗しても前回の一覧を残す。
+  if (listLoadedOnce.value) background = true;
   if (!background) {
     listLoading.value = true;
     listError.value = '';
@@ -686,6 +721,7 @@ async function loadList({ background = false } = {}) {
   try {
     const data = await listRequests(session.value.token);
     applyList(data);
+    listLoadedOnce.value = true;
   } catch (e) {
     if (!handleAuthFailure(e) && !background) listError.value = '会話一覧を取得できませんでした。';
   } finally {
@@ -728,6 +764,16 @@ function refreshThreadInBackground() {
 
 // ヘッダーの更新ボタンの表示状態は、表示中の画面側の背景更新に合わせる。
 const refreshing = computed(() => (view.value === 'list' ? listRefreshing.value : threadRefreshing.value));
+// 2ペイン表示中か (依頼タブ かつ デスクトップ幅)。
+const twoPane = computed(() => isWide.value && view.value !== 'translate');
+// 2ペインのサイドバーの更新: 一覧と、開いている会話をまとめて取り直す。
+const sidebarRefreshing = computed(() => listRefreshing.value || threadRefreshing.value);
+async function onSidebarRefresh() {
+  if (!session.value) return;
+  const jobs = [refreshListInBackground()];
+  if (view.value === 'thread' && currentId.value) jobs.push(refreshThreadInBackground());
+  await Promise.all(jobs);
+}
 
 // ヘッダーのタブの選択状態。タブは「翻訳」「依頼」の2つ。
 // 依頼タブは、依頼の一覧・開いている会話・新しい依頼のすべてを指す。
@@ -776,11 +822,12 @@ function stopListPolling() {
 
 // 一覧を表示している間だけ定期取得する (詳細側のポーリングとは別系統)。
 function syncListPolling() {
-  if (session.value && view.value === 'list') startListPolling();
+  // 2ペインでは会話を開いている間も、左の一覧を60秒ごとに更新する。
+  if (session.value && (view.value === 'list' || twoPane.value)) startListPolling();
   else stopListPolling();
 }
 
-watch([session, view], syncListPolling);
+watch([session, view, isWide], syncListPolling);
 
 // 新しい版が配信されていたら知らせる。ホーム画面のアプリでは
 // 開いた時点の JS が保持され続けるため、起動時と前面復帰の
@@ -843,7 +890,7 @@ function onVisibilityChange() {
     return;
   }
   maybeCheckForNewVersion();
-  if (session.value && view.value === 'list' && listHiddenAt && Date.now() - listHiddenAt > LIST_REFRESH_MS) {
+  if (session.value && (view.value === 'list' || twoPane.value) && listHiddenAt && Date.now() - listHiddenAt > 5000) {
     listHiddenAt = 0;
     refreshListInBackground();
   }
@@ -867,7 +914,13 @@ function openNew() {
 // sends keep the current scroll position untouched.
 async function scrollToLatest() {
   await nextTick();
-  window.scrollTo({ top: document.documentElement.scrollHeight, behavior: 'auto' });
+  // 会話の末尾 (入力欄の下端) が画面の下端に来る位置へ。フッターまで
+  // 一気に下げない (短いスレッドでは動かさない)。
+  const screenEl = document.querySelector('.thread-screen');
+  const top = screenEl
+    ? Math.max(0, Math.round(screenEl.getBoundingClientRect().bottom + window.scrollY - window.innerHeight))
+    : document.documentElement.scrollHeight;
+  window.scrollTo({ top, behavior: 'auto' });
 }
 
 // push=false は「URLは既にその会話を指している」呼び出し用
@@ -879,12 +932,20 @@ async function openThread(id, { push = true } = {}) {
   const entry = requests.value.find((r) => r.id === id);
   currentTitle.value = entry?.title || '';
   currentEngine.value = normalizeEngine(entry?.engine);
-  messages.value = [];
+  // 前回の内容があればそれを表示したまま背景で取り直す。読み込み表示は
+  // その会話を初めて開くときだけ。
+  const cached = threadCache.get(id);
+  messages.value = cached ? cached.messages : [];
+  if (cached) {
+    currentStatus.value = cached.status;
+    if (cached.title) currentTitle.value = cached.title;
+    if (cached.engine) currentEngine.value = cached.engine;
+  }
   threadError.value = '';
   editingTitle.value = false;
   confirmDeleteId.value = null;
   view.value = 'thread';
-  threadLoading.value = true;
+  threadLoading.value = !cached;
   let res;
   try {
     res = await refreshThread();
@@ -980,14 +1041,21 @@ async function refreshThread({ replace = false } = {}) {
       seenMap.value = markSeen(seenMap.value || {}, currentId.value, data.round);
       saveSeen(seenMap.value);
     }
+    cacheThread(targetId, {
+      messages: messages.value, status: data.status, title: currentTitle.value, engine: currentEngine.value,
+    });
     syncThreadPolling(data.status);
     return { ok: true, notFound: false };
   } catch (e) {
     if (handleAuthFailure(e)) return { ok: false, notFound: false };
     // 対象が切り替わった後の失敗は、今の画面のエラー欄に出さない。
     if (stale()) return { ok: false, notFound: false };
-    threadError.value = '会話を取得できませんでした。';
-    return { ok: false, notFound: e && e.message === 'request not found' };
+    // 既に表示中の内容がある背景更新の失敗は、前回の内容を残して
+    // 静かに次回へ回す (エラー表示で画面を揺らさない)。
+    const notFound = !!(e && e.message === 'request not found');
+    if (notFound) threadCache.delete(targetId);
+    if (notFound || messages.value.length === 0) threadError.value = '会話を取得できませんでした。';
+    return { ok: false, notFound };
   } finally {
     threadFetchesInFlight -= 1;
   }
@@ -1473,6 +1541,7 @@ function applyDeletedLocally(id) {
   deletedIds.value = new Set([...deletedIds.value, id]);
   deletedHistoryIds.value = new Set([...deletedHistoryIds.value, id]);
   requests.value = requests.value.filter((r) => r.id !== id);
+  threadCache.delete(id);
   translateHistory.value = translateHistory.value.filter((h) => h.id !== id);
   translateAllIds.value = translateAllIds.value.filter((x) => x !== id);
   if (seenMap.value && seenMap.value[id]) {
@@ -1622,6 +1691,10 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  if (wideMql) {
+    if (wideMql.removeEventListener) wideMql.removeEventListener('change', onWideChange);
+    else if (wideMql.removeListener) wideMql.removeListener(onWideChange);
+  }
   window.removeEventListener('popstate', onPopState);
   window.removeEventListener('hashchange', onHashChange);
   window.removeEventListener('beforeunload', onBeforeUnload);
@@ -1647,9 +1720,9 @@ onBeforeUnmount(() => {
       </span>
     </a>
     <span v-if="session" class="session-note">
-      <span v-if="view === 'list' && unreadCount > 0" class="unread-pill">未読 {{ unreadCount }}</span>
+      <span v-if="view === 'list' && !twoPane && unreadCount > 0" class="unread-pill">未読 {{ unreadCount }}</span>
       <button
-        v-if="view === 'list' || (view === 'thread' && currentId)"
+        v-if="!twoPane && (view === 'list' || (view === 'thread' && currentId))"
         class="ghost nav-refresh"
         type="button"
         :disabled="refreshing"
@@ -1663,7 +1736,7 @@ onBeforeUnmount(() => {
     </span>
   </nav>
 
-  <main class="chat-layout">
+  <main class="chat-layout" :class="{ 'two-pane-main': twoPane }">
     <p v-if="session && bootError" class="error" role="alert">{{ bootError }}</p>
 
     <template v-if="!session">
@@ -1679,51 +1752,6 @@ onBeforeUnmount(() => {
           <p v-if="bootError" class="error">{{ bootError }}</p>
         </template>
       </section>
-    </template>
-
-    <template v-else-if="view === 'list'">
-      <p v-if="listError" class="error">{{ listError }}</p>
-      <div class="list-new">
-        <button class="primary-btn new-request" type="button" @click="goNewRequest">＋ 新しい依頼</button>
-      </div>
-      <div v-if="requests.length > 0" class="list-actions">
-        <div v-if="confirmDeleteAllKind === 'chat'" class="delete-confirm">
-          <p>すべての会話（{{ deletingAllKind === 'chat' ? deleteAllTotal : requests.length }}件）を削除しますか？メッセージもすべて削除されます。</p>
-          <div class="delete-confirm-actions">
-            <button class="danger-btn" type="button" :disabled="deletingAllKind === 'chat'" @click="doDeleteAll('chat')">{{ deletingAllKind === 'chat' ? `削除中... (${deleteAllDone}/${deleteAllTotal})` : 'すべて削除' }}</button>
-            <button class="ghost-btn" type="button" :disabled="deletingAllKind === 'chat'" @click="cancelDeleteAll">キャンセル</button>
-          </div>
-        </div>
-        <button v-else class="danger-btn" type="button" @click="askDeleteAll('chat')">全削除</button>
-      </div>
-      <p v-if="listLoading" class="meta"><span class="spinner"></span>読み込んでいます…</p>
-      <p v-else-if="requests.length === 0" class="meta">まだ会話がありません。「新しい依頼」から始められます。</p>
-      <ul v-else class="request-list">
-        <li v-for="r in requests" :key="r.id" class="request-item">
-          <div v-if="confirmDeleteId === r.id" class="delete-confirm">
-            <p>この会話を削除しますか？メッセージもすべて削除されます。</p>
-            <div class="delete-confirm-actions">
-              <button class="danger-btn" type="button" :disabled="deletingId === r.id" @click="doDelete(r.id)">{{ deletingId === r.id ? '削除中...' : '本当に削除' }}</button>
-              <button class="ghost-btn" type="button" :disabled="deletingId === r.id" @click="cancelDelete">キャンセル</button>
-            </div>
-          </div>
-          <template v-else>
-            <button class="request-row" type="button" @click="openThread(r.id)">
-              <span v-if="unreadIdSet.has(r.id)" class="unread-dot" aria-label="未読の返信"></span>
-              <span class="req-main">
-                <span class="req-title">{{ displayTitle(r) }}</span>
-                <span class="req-sub">
-                  <span class="status-chip" :class="r.status">{{ statusLabel(r.status) }}</span>
-                  <span class="engine-chip" :class="r.engine">{{ engineLabel(r.engine) }}</span>
-                  <span>{{ formatDateTime(r.created_at) }}</span>
-                  <span class="req-meta">往復 {{ r.round }}</span>
-                </span>
-              </span>
-            </button>
-            <button class="danger-btn" type="button" @click="askDeleteFromList(r)">削除</button>
-          </template>
-        </li>
-      </ul>
     </template>
 
     <template v-else-if="view === 'translate'">
@@ -1833,9 +1861,65 @@ onBeforeUnmount(() => {
       </section>
     </template>
 
-    <div v-else class="thread-screen">
+
+    <div v-else class="requests-layout" :class="{ 'two-pane': twoPane }">
+      <aside v-if="view === 'list' || twoPane" class="req-sidebar" aria-label="依頼の一覧">
+      <p v-if="listError" class="error">{{ listError }}</p>
+      <div v-if="twoPane" class="side-head">
+        <span class="side-title">依頼</span>
+        <span v-if="unreadCount > 0" class="unread-pill">未読 {{ unreadCount }}</span>
+        <button class="ghost nav-refresh side-refresh" type="button" :disabled="sidebarRefreshing" @click="onSidebarRefresh">{{ sidebarRefreshing ? '更新中…' : '更新' }}</button>
+      </div>
+      <div class="list-new">
+        <button class="primary-btn new-request" type="button" @click="goNewRequest">＋ 新しい依頼</button>
+      </div>
+      <div v-if="requests.length > 0" class="list-actions">
+        <div v-if="confirmDeleteAllKind === 'chat'" class="delete-confirm">
+          <p>すべての会話（{{ deletingAllKind === 'chat' ? deleteAllTotal : requests.length }}件）を削除しますか？メッセージもすべて削除されます。</p>
+          <div class="delete-confirm-actions">
+            <button class="danger-btn" type="button" :disabled="deletingAllKind === 'chat'" @click="doDeleteAll('chat')">{{ deletingAllKind === 'chat' ? `削除中... (${deleteAllDone}/${deleteAllTotal})` : 'すべて削除' }}</button>
+            <button class="ghost-btn" type="button" :disabled="deletingAllKind === 'chat'" @click="cancelDeleteAll">キャンセル</button>
+          </div>
+        </div>
+        <details v-else-if="twoPane" class="list-menu">
+          <summary aria-label="その他の操作">⋯</summary>
+          <button class="danger-btn" type="button" @click="askDeleteAll('chat')">全削除</button>
+        </details>
+        <button v-else class="danger-btn" type="button" @click="askDeleteAll('chat')">全削除</button>
+      </div>
+      <p v-if="listLoading" class="meta"><span class="spinner"></span>読み込んでいます…</p>
+      <p v-else-if="requests.length === 0" class="meta">まだ会話がありません。「新しい依頼」から始められます。</p>
+      <ul v-else class="request-list">
+        <li v-for="r in requests" :key="r.id" class="request-item" :class="{ current: twoPane && view === 'thread' && r.id === currentId }">
+          <div v-if="confirmDeleteId === r.id" class="delete-confirm">
+            <p>この会話を削除しますか？メッセージもすべて削除されます。</p>
+            <div class="delete-confirm-actions">
+              <button class="danger-btn" type="button" :disabled="deletingId === r.id" @click="doDelete(r.id)">{{ deletingId === r.id ? '削除中...' : '本当に削除' }}</button>
+              <button class="ghost-btn" type="button" :disabled="deletingId === r.id" @click="cancelDelete">キャンセル</button>
+            </div>
+          </div>
+          <template v-else>
+            <button class="request-row" type="button" :aria-current="twoPane && view === 'thread' && r.id === currentId ? 'true' : null" @click="openThread(r.id)">
+              <span v-if="unreadIdSet.has(r.id)" class="unread-dot" aria-label="未読の返信"></span>
+              <span class="req-main">
+                <span class="req-title">{{ displayTitle(r) }}</span>
+                <span class="req-sub">
+                  <span class="status-chip" :class="r.status">{{ statusLabel(r.status) }}</span>
+                  <span class="engine-chip" :class="r.engine">{{ engineLabel(r.engine) }}</span>
+                  <span>{{ formatDateTime(r.created_at) }}</span>
+                  <span class="req-meta">往復 {{ r.round }}</span>
+                </span>
+              </span>
+            </button>
+            <button class="danger-btn" type="button" @click="askDeleteFromList(r)">削除</button>
+          </template>
+        </li>
+      </ul>
+          </aside>
+      <div v-if="view === 'thread'" class="req-pane">
+    <div class="thread-screen">
       <div class="thread-head">
-        <button class="ghost-btn back-btn" type="button" @click="backToList()">‹ 一覧</button>
+        <button v-if="!twoPane" class="ghost-btn back-btn" type="button" @click="backToList()">‹ 一覧</button>
         <span class="thread-title">{{ currentId ? title : '新しい依頼' }}</span>
         <span v-if="currentId" class="engine-chip" :class="currentEngine">{{ engineLabel(currentEngine) }}</span>
       </div>
@@ -1927,6 +2011,12 @@ onBeforeUnmount(() => {
           <button class="primary-btn" type="submit" :disabled="sending || threadLoading || !draft.trim()">{{ sending ? '送信中…' : '送信' }}</button>
         </div>
       </form>
+    </div>
+
+      </div>
+      <div v-else-if="twoPane" class="req-pane pane-empty">
+        <p class="meta">左の一覧から依頼を選ぶか、「＋ 新しい依頼」を作成してください。</p>
+      </div>
     </div>
 
     <footer class="site-footer">

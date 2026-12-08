@@ -58,7 +58,7 @@ afterEach(() => {
 });
 
 describe('list background polling and unread flags', () => {
-  it('refreshes the list every 60s, flags a new reply as unread, and clears it once opened', async () => {
+  it('refreshes the list every 20s, flags a new reply as unread, and clears it once opened', async () => {
     let current = [{ ...THREAD }];
     listRequests.mockImplementation(async () => ({ ok: true, requests: current }));
     result.mockImplementation(async () => ({
@@ -83,10 +83,10 @@ describe('list background polling and unread flags', () => {
     expect(el.querySelector('.unread-dot')).toBeNull();
     expect(el.querySelector('.unread-pill')).toBeNull();
 
-    // A reply lands on the server; the next periodic refresh (60s)
+    // A reply lands on the server; the next periodic refresh (20s)
     // picks it up without any manual reload and flags it unread.
     current = [{ ...THREAD, status: 'replied', last_activity_at: '2026-11-25T01:05:00.000Z' }];
-    await vi.advanceTimersByTimeAsync(60_000);
+    await vi.advanceTimersByTimeAsync(20_000);
     await flush();
     expect(mainListCalls()).toBeGreaterThanOrEqual(3);
     expect(el.querySelector('.unread-dot')).not.toBeNull();
@@ -196,5 +196,39 @@ describe('list background polling and unread flags', () => {
     expect(mainListCalls()).toBe(3);
 
     delete document.visibilityState;
+  });
+});
+
+describe('list stays visible while it refreshes', () => {
+  it('keeps the existing rows (no loading state) when navigating back to the list, and keeps them on fetch error', async () => {
+    listRequests.mockImplementation(async () => ({ ok: true, requests: [{ ...THREAD }] }));
+    result.mockImplementation(async () => ({ ok: true, id: 'c1', status: 'replied', round: 1, title: '', messages: [] }));
+    app = createApp(App);
+    app.mount(el);
+    await flush();
+    [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
+    await flush();
+    expect(el.querySelector('.request-row')).not.toBeNull();
+
+    // A slow refetch (as when returning to the list): the old rows stay
+    // on screen and no spinner replaces them.
+    let release;
+    listRequests.mockImplementation(() => new Promise((resolve) => { release = () => resolve({ ok: true, requests: [{ ...THREAD, title: '更新後の題名' }] }); }));
+    [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('翻訳')).click();
+    await flush();
+    [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
+    await flush();
+    expect(el.querySelector('.request-row')).not.toBeNull();
+    expect(el.querySelector('.request-list ~ .meta .spinner, p.meta .spinner')).toBeNull();
+    release();
+    await flush();
+    expect(el.querySelector('.req-title')?.textContent).toContain('更新後の題名');
+
+    // A failed refetch keeps the previous list and shows no error.
+    listRequests.mockImplementation(async () => { throw new Error('network'); });
+    await vi.advanceTimersByTimeAsync(20_000);
+    await flush();
+    expect(el.querySelector('.req-title')?.textContent).toContain('更新後の題名');
+    expect(el.querySelector('.error')).toBeNull();
   });
 });

@@ -215,3 +215,35 @@ describe('back to list button', () => {
     expect(el.querySelector('.thread-head .back-btn')).not.toBeNull();
   });
 });
+
+describe('conversation stays visible while it refreshes', () => {
+  it('reopening a conversation shows the previous messages with no loading state, and a failed refresh keeps them', async () => {
+    await mountAndOpen(async () => ({
+      ok: true, id: 'c1', status: 'replied', round: 1, title: '', messages: [{ ...OUT_MSG }],
+    }));
+    expect(el.textContent).toContain('依頼です');
+    el.querySelector('.thread-head .back-btn').click();
+    await flush();
+
+    // Slow refetch on reopen: cached messages are visible immediately.
+    let release;
+    result.mockImplementation(() => new Promise((resolve) => {
+      release = () => resolve({ ok: true, id: 'c1', status: 'replied', round: 1, title: '', messages: [{ ...OUT_MSG }, { round: 1, direction: 'in', text: '新しい返信', at: '2026-11-25T01:09:00.000Z' }] });
+    }));
+    el.querySelector('.request-row').click();
+    await flush();
+    expect(el.querySelector('.thread-loading')).toBeNull();
+    expect(el.textContent).toContain('依頼です');
+    expect(el.querySelector('.composer textarea').disabled).toBe(false);
+    release();
+    await flush();
+    expect(el.textContent).toContain('新しい返信');
+
+    // A failed background refresh keeps the content and shows no error.
+    result.mockImplementation(async () => { throw new Error('network'); });
+    el.querySelector('.site-nav .nav-refresh').click();
+    await flush();
+    expect(el.textContent).toContain('新しい返信');
+    expect(el.querySelector('.error')).toBeNull();
+  });
+});
