@@ -229,6 +229,13 @@ function onComposerKeydown(e) {
   }
 }
 const sending = ref(false);
+// 文字数の上限。サーバー(ai-gas)と同じ値: Muse(メール経由)は4000字、
+// Instinct と Groq は20000字。
+const PROMPT_LIMITS = { Muse: 4000, instinct: 20000, groq: 20000 };
+const activeEngine = computed(() => normalizeEngine(currentId.value ? currentEngine.value : newEngine.value));
+const draftLimit = computed(() => PROMPT_LIMITS[activeEngine.value] || 4000);
+const draftLength = computed(() => draft.value.trim().length);
+const draftTooLong = computed(() => draftLength.value > draftLimit.value);
 const threadError = ref('');
 const threadLoading = ref(false);
 // 会話ごとの最後に取得した内容。開き直したときはこれを先に表示し、
@@ -1493,6 +1500,10 @@ async function tryDirectChat(text) {
 async function send() {
   const text = draft.value.trim();
   if (!text || sending.value || !session.value) return;
+  if (text.length > draftLimit.value) {
+    threadError.value = `${draftLimit.value.toLocaleString('ja-JP')}字を超えています。分けて送ってください。`;
+    return;
+  }
   sending.value = true;
   threadError.value = '';
   try {
@@ -1545,7 +1556,11 @@ async function send() {
     appendLocalOut(text, sentRound);
     void refreshThread({ replace: true });
   } catch (e) {
-    if (!handleAuthFailure(e)) threadError.value = '送信できませんでした。もう一度お試しください。';
+    if (!handleAuthFailure(e)) {
+      threadError.value = /too long/i.test(String((e && e.message) || ''))
+        ? `長すぎて送れませんでした(上限${draftLimit.value.toLocaleString('ja-JP')}字)。分けて送ってください。`
+        : '送信できませんでした。もう一度お試しください。';
+    }
   } finally {
     sending.value = false;
   }
@@ -2110,7 +2125,8 @@ onBeforeUnmount(() => {
       <form class="composer" @submit.prevent="send">
         <textarea v-model="draft" rows="3" :placeholder="composerPlaceholder" :disabled="sending || threadLoading" @keydown="onComposerKeydown"></textarea>
         <div class="composer-actions">
-          <button class="primary-btn" type="submit" :disabled="sending || threadLoading || !draft.trim()">{{ sending ? '送信中…' : '送信' }}</button>
+          <span v-if="draftLength > 0" class="draft-count" :class="{ over: draftTooLong }" role="status">{{ draftLength.toLocaleString('ja-JP') }} / {{ draftLimit.toLocaleString('ja-JP') }}<template v-if="draftTooLong">(超過。分けて送ってください)</template></span>
+          <button class="primary-btn" type="submit" :disabled="sending || threadLoading || !draft.trim() || draftTooLong">{{ sending ? '送信中…' : '送信' }}</button>
         </div>
       </form>
     </div>

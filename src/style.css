@@ -1140,6 +1140,18 @@ button.ghost.active {
 .composer-actions {
   display: flex;
   justify-content: flex-end;
+  align-items: center;
+  gap: 12px;
+}
+
+.draft-count {
+  font-size: 12px;
+  color: var(--muted-2);
+}
+
+.draft-count.over {
+  color: var(--error);
+  font-weight: 700;
 }
 
 .pending-note {
