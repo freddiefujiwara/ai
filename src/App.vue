@@ -2579,8 +2579,10 @@ onBeforeUnmount(() => {
         <div class="bubble" :class="m.direction">
           <div v-if="m.html !== null" class="md-body" v-html="m.html"></div>
           <template v-else>{{ m.text }}</template><span class="bubble-meta">{{ formatDateTime(m.at) }}</span>
-          <button v-if="m.direction === 'in'" class="bubble-quote" type="button" @click="quoteReply(m)">引用して返信</button>
-          <button v-if="m.direction === 'in'" class="copy-btn" type="button" :aria-label="'この返信をコピー'" @click="copyReply(m, i)">{{ copiedIndex === i ? 'コピーしました' : 'コピー' }}</button>
+          <div v-if="m.direction === 'in'" class="bubble-actions">
+            <button class="bubble-quote" type="button" @click="quoteReply(m)">引用して返信</button>
+            <button class="copy-btn" type="button" :aria-label="'この返信をコピー'" @click="copyReply(m, i)">{{ copiedIndex === i ? 'コピーしました' : 'コピー' }}</button>
+          </div>
           <span v-if="m.attachments && m.attachments.length" class="bubble-attachments">
             <template v-for="(a, j) in m.attachments" :key="j">
               <iframe

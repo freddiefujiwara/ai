@@ -1873,12 +1873,30 @@ button.ghost.active {
   font-size: 0.78rem;
 }
 
-.bubble-quote {
-  all: unset;
-  display: inline-block;
-  margin-left: 10px;
-  padding: 4px 6px;
-  color: var(--muted);
+.bubble-actions {
+  display: flex;
+  justify-content: flex-end;
+  align-items: stretch;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 6px 0 0;
+}
+
+/* 引用して返信 と コピー は同じ高さ・同じ見た目のボタンにそろえる。 */
+.bubble-actions .bubble-quote,
+.bubble-actions .copy-btn {
+  display: inline-flex;
+  align-items: center;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 2px 10px;
+  min-height: 28px;
+  font: inherit;
   font-size: 0.78rem;
+  line-height: 1.2;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 999px;
   cursor: pointer;
 }
