@@ -1764,8 +1764,18 @@ async function send() {
       .filter((a) => a.fileId && !a.error)
       .map((a) => ({ name: a.name, url: a.url, fileId: a.fileId, contentType: a.contentType }))
     : [];
+  const sentAtts = attachments.value;
   sending.value = true;
   threadError.value = '';
+  // 送信を始めた時点で、入力欄と添付プレビューをその場で空にする
+  // (サーバーの応答を待たない)。送った文は仮表示 (showOptimisticOut)
+  // ですぐ会話へ出る。応答が返るまで入力欄に文と添付が残っていると
+  // 「送れていない」ように見え、もう一度送ってしまうもとになる。
+  // 失敗したときは catch で入力へ戻す。
+  draft.value = '';
+  attachments.value = [];
+  draftStore.delete(sendKey);
+  attachmentStore.delete(sendKey);
   try {
     const engine = currentId.value ? currentEngine.value : newEngine.value;
     let sentRound = 1;
@@ -1823,6 +1833,15 @@ async function send() {
     void refreshThread({ replace: true });
   } catch (e) {
     dropOptimisticOut();
+    // 送信できなかったので、文と添付を下書きへ戻す (送った会話が今
+    // 開いていれば入力欄にも反映する)。既に別の文が入っていれば
+    // 上書きしない。
+    if (!draftStore.get(sendKey)) draftStore.set(sendKey, text);
+    if (sentAtts.length && !attachmentStore.get(sendKey)) attachmentStore.set(sendKey, sentAtts);
+    if (currentDraftKey() === sendKey) {
+      if (!draft.value) draft.value = text;
+      if (!attachments.value.length && sentAtts.length) attachments.value = sentAtts;
+    }
     if (!handleAuthFailure(e)) {
       threadError.value = /too long/i.test(String((e && e.message) || ''))
         ? `長すぎて送れませんでした(上限${draftLimit.value.toLocaleString('ja-JP')}字)。分けて送ってください。`
