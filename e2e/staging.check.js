@@ -1693,3 +1693,98 @@ test("ai staging phone drawer: ☰ opens the list, closes by backdrop, ✕, Esc 
   const overflow = await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
   expect(overflow).toBe(true);
 });
+
+// Regression: the 「最新へ」 button used to be position:fixed with
+// bottom:132px. On iPhone the layout viewport does not shrink when the
+// keyboard opens, so the button floated in the middle of the visible
+// area and covered the composer while typing. It is now anchored to
+// the sticky composer itself, so it must sit directly above the
+// composer and never overlap it or the send button, at full height and
+// with the visible area shrunk (what the keyboard does on iOS).
+test("ai staging to-latest button stays above the composer at phone width", async ({ page }) => {
+  const MESSAGES = Array.from({ length: 30 }, (_, i) => ({
+    round: Math.floor(i / 2) + 1,
+    direction: i % 2 === 0 ? "out" : "in",
+    text: `ダミーのメッセージ ${i + 1} です。スクロールが必要な長い会話にするための本文です。`,
+    at: "2026-11-25T01:00:00.000Z",
+  }));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "ai:session:v1:staging",
+      JSON.stringify({ token: "e2e-dummy-session", role: "owner", expiresAt: "2999-01-01T00:00:00.000Z" }),
+    );
+  });
+  await page.route(/script\.google\.com\/macros\//, async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const action = url.searchParams.get("action");
+    const json = (obj) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(obj) });
+    if (action === "list") {
+      return json({
+        ok: true,
+        requests: [
+          {
+            id: "tl-1", status: "replied", round: 15,
+            created_at: "2026-11-25T01:00:00.000Z", last_activity_at: "2026-11-25T01:05:00.000Z",
+            title: "最新へボタンの会話", preview: "プレビュー",
+          },
+        ],
+      });
+    }
+    if (action === "result") {
+      return json({
+        ok: true, id: "tl-1", status: "replied", round: 15, title: "最新へボタンの会話",
+        created_at: "2026-11-25T01:00:00.000Z", last_activity_at: "2026-11-25T01:05:00.000Z",
+        messages: MESSAGES,
+      });
+    }
+    return json({ ok: false, error: "unknown action" });
+  });
+
+  const resp = await page.goto("/ai/staging/");
+  expect(resp.status()).toBe(200);
+  await openRequests(page);
+  await page.locator(".request-row").click();
+  await expect(page.locator(".bubble").last()).toBeVisible();
+
+  // Scrolling away from the bottom shows the button.
+  await page.evaluate(() => window.scrollTo(0, 0));
+  const button = page.locator(".to-latest");
+  await expect(button).toBeVisible();
+  // The button is anchored to the composer itself.
+  await expect(page.locator(".composer > .to-latest")).toHaveCount(1);
+
+  const assertAboveComposer = async () => {
+    const btn = await button.boundingBox();
+    const composer = await page.locator(".composer").boundingBox();
+    const send = await page.locator(".composer .primary-btn").boundingBox();
+    expect(btn).not.toBeNull();
+    expect(composer).not.toBeNull();
+    // No vertical overlap with the composer (which contains the send button).
+    expect(btn.y + btn.height).toBeLessThanOrEqual(composer.y);
+    // It hugs the composer: within 24px above its top edge.
+    expect(composer.y - (btn.y + btn.height)).toBeLessThanOrEqual(24);
+    if (send) {
+      const overlapX = btn.x < send.x + send.width && btn.x + btn.width > send.x;
+      const overlapY = btn.y < send.y + send.height && btn.y + btn.height > send.y;
+      expect(overlapX && overlapY).toBe(false);
+    }
+  };
+  await assertAboveComposer();
+
+  // Keyboard open on iOS shrinks the visible area; simulate with a
+  // short viewport while the textarea is focused.
+  await page.locator(".composer textarea").click();
+  await page.setViewportSize({ width: 390, height: 320 });
+  await expect(button).toBeVisible();
+  await assertAboveComposer();
+
+  // The button still jumps to the latest message and hides itself.
+  await button.click();
+  await expect(button).toHaveCount(0);
+  const lastBox = await page.locator(".bubble").last().boundingBox();
+  expect(lastBox).not.toBeNull();
+  expect(lastBox.y).toBeLessThan(320);
+});

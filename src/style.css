@@ -1477,9 +1477,12 @@ button.ghost.active {
   .typing-dots i { animation: none; opacity: 0.6; }
 }
 
+/* composer (sticky) の直上に乗せる。fixed + bottom は iOS で
+   キーボード表示時もレイアウトビューポート基準のままなので、
+   見た目の中央に浮いて入力欄・送信ボタンに重なっていた。 */
 .to-latest {
-  position: fixed;
-  bottom: 132px;
+  position: absolute;
+  bottom: calc(100% + 8px);
   left: 50%;
   transform: translateX(-50%);
   z-index: 5;
