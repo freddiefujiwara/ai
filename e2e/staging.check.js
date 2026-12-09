@@ -613,6 +613,9 @@ test("ai staging thread header refresh and reply attachments", async ({ page }) 
     return json({ ok: false, error: "unknown action" });
   });
 
+  // The header refresh button belongs to the one-column layout (phone width);
+  // desktop moves it into the sidebar.
+  await page.setViewportSize({ width: 390, height: 844 });
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
   // The default screen is the translate panel; the 依頼 tab leads to the list.
@@ -714,6 +717,9 @@ test("ai staging header refresh matches reader layout and background behavior", 
     return json({ ok: false, error: "unknown action" });
   });
 
+  // The header refresh button belongs to the one-column layout (phone width);
+  // desktop moves it into the sidebar.
+  await page.setViewportSize({ width: 390, height: 844 });
   const resp = await page.goto("/ai/staging/");
   expect(resp.status()).toBe(200);
   // The default screen is the translate panel; the 依頼 tab leads to the list.
@@ -1146,10 +1152,17 @@ test("ai staging header tabs switch screens, drive the URL and fit at phone widt
   await expect(page.locator(".composer textarea")).toBeVisible();
   await expect(tabList).toHaveClass(/active/);
   await expect(page).toHaveURL(/\/ai\/staging\/new\/muse$/);
-  // 「‹ 一覧」 on the new-request screen returns to the list.
-  await page.getByRole("button", { name: "‹ 一覧" }).click();
-  await expect(page).toHaveURL(/\/ai\/staging\/list$/);
-  await expect(page.locator(".new-request")).toBeVisible();
+  if ((page.viewportSize()?.width ?? 0) >= 900) {
+    // Desktop: two panes. The list stays in the sidebar next to the
+    // new-request screen, so there is no 「‹ 一覧」 button.
+    await expect(page.locator(".req-sidebar")).toBeVisible();
+    await expect(page.getByRole("button", { name: "‹ 一覧" })).toHaveCount(0);
+  } else {
+    // 「‹ 一覧」 on the new-request screen returns to the list.
+    await page.getByRole("button", { name: "‹ 一覧" }).click();
+    await expect(page).toHaveURL(/\/ai\/staging\/list$/);
+    await expect(page.locator(".new-request")).toBeVisible();
+  }
 
   // Opening a conversation from the list keeps 依頼 active, and the
   // conversation gets its own URL (path carries the id).
@@ -1478,6 +1491,8 @@ test("ai staging delete-all: clears each kind from its own screen only", async (
   await expect(page.locator(".request-item")).toHaveCount(2);
 
   // Chat delete-all: one delete per conversation, then the empty state.
+  // Desktop (two-pane) keeps 全削除 inside the sidebar's ⋯ menu.
+  if (await page.locator(".list-menu summary").count()) await page.locator(".list-menu summary").click();
   await page.locator(".list-actions").getByRole("button", { name: "全削除", exact: true }).click();
   await expect(page.locator(".list-actions .delete-confirm")).toContainText("すべての会話（2件）を削除しますか");
   await page

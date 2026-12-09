@@ -1,0 +1,90 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createApp } from 'vue';
+
+vi.mock('../src/lib/api.js', () => ({
+  exchangeSession: vi.fn(), shareLogin: vi.fn(), issueShareLink: vi.fn(),
+  ask: vi.fn(), answer: vi.fn(), result: vi.fn(), listRequests: vi.fn(),
+  rename: vi.fn(), deleteRequest: vi.fn(),
+}));
+
+import { listRequests, result } from '../src/lib/api.js';
+
+const THREAD = {
+  id: 'c1', status: 'replied', round: 1,
+  created_at: '2026-11-25T01:00:00.000Z', last_activity_at: '2026-11-25T01:05:00.000Z',
+  title: '', preview: '二ペイン確認用の会話',
+};
+
+let app;
+let el;
+const flush = async () => { await vi.advanceTimersByTimeAsync(0); await vi.advanceTimersByTimeAsync(0); };
+
+async function mountWide(path) {
+  window.matchMedia = (q) => ({
+    matches: q.includes('900px'), media: q,
+    addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {},
+  });
+  window.history.pushState(null, '', path);
+  const { default: App } = await import('../src/App.vue');
+  app = createApp(App);
+  app.mount(el);
+  await flush();
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  localStorage.clear();
+  localStorage.setItem('ai:session:v1', JSON.stringify({ token: 'dummy', role: 'owner', expiresAt: '2999-01-01T00:00:00.000Z' }));
+  localStorage.setItem('ai:seen:v1', '{}');
+  document.body.innerHTML = '';
+  el = document.createElement('div');
+  document.body.appendChild(el);
+  listRequests.mockImplementation(async () => ({ ok: true, requests: [{ ...THREAD }] }));
+  result.mockImplementation(async () => ({
+    ok: true, id: 'c1', status: 'replied', round: 1, title: '',
+    messages: [{ round: 1, direction: 'out', text: '依頼です', at: '2026-11-25T01:00:00.000Z' }],
+  }));
+});
+
+afterEach(() => {
+  if (app) app.unmount();
+  app = null;
+  delete window.matchMedia;
+  vi.useRealTimers();
+  vi.clearAllMocks();
+});
+
+describe('desktop two-pane layout', () => {
+  it('shows the sidebar next to an empty pane on the list', async () => {
+    await mountWide('/ai/list');
+    expect(el.querySelector('.requests-layout.two-pane .req-sidebar .request-row')).not.toBeNull();
+    expect(el.querySelector('.req-pane.pane-empty')).not.toBeNull();
+    // refresh and unread live in the sidebar, not the header
+    expect(el.querySelector('.site-nav .nav-refresh')).toBeNull();
+    expect(el.querySelector('.req-sidebar .side-refresh')).not.toBeNull();
+  });
+
+  it('keeps the sidebar while a conversation is open, highlights it, and hides the back button', async () => {
+    await mountWide('/ai/c1/instinct');
+    expect(el.querySelector('.req-sidebar .request-item.current')).not.toBeNull();
+    expect(el.querySelector('.req-pane .thread-head')).not.toBeNull();
+    expect(el.querySelector('.thread-head .back-btn')).toBeNull();
+    expect(el.textContent).toContain('依頼です');
+  });
+
+  it('opens a conversation from the sidebar without leaving the two-pane layout', async () => {
+    await mountWide('/ai/list');
+    el.querySelector('.req-sidebar .request-row').click();
+    await flush();
+    expect(el.querySelector('.req-sidebar .request-row')).not.toBeNull();
+    expect(el.querySelector('.req-pane .composer')).not.toBeNull();
+  });
+
+  it('keeps refreshing the sidebar list while a conversation is open', async () => {
+    await mountWide('/ai/c1/instinct');
+    const before = listRequests.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(20_000);
+    await flush();
+    expect(listRequests.mock.calls.length).toBeGreaterThan(before);
+  });
+});
