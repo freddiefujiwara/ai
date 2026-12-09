@@ -1291,8 +1291,7 @@ button.ghost.active {
 }
 
 .thread-loading {
-  display: flex;
-  align-items: center;
+  display: block;
   margin: 12px 0 16px;
 }
 
@@ -1852,4 +1851,55 @@ button.ghost.active {
 
 .send-retry {
   padding: 8px 18px;
+}
+
+/* 読み込み中: スピナーと文言に加えて、/blog と同じ流儀で骨組み
+   (スケルトン) を出し、何が起きているか・何が来るかを分かりやすくする。 */
+.loading-line {
+  margin: 0 0 12px;
+}
+
+.skeleton-cards {
+  display: grid;
+  gap: 10px;
+}
+
+.skeleton-card {
+  display: grid;
+  gap: 8px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+
+.skeleton-card .skeleton-title {
+  width: 70%;
+}
+
+.skeleton-bar {
+  display: block;
+  height: 1em;
+  border-radius: 4px;
+  background: var(--track);
+  animation: skeleton-pulse 1.2s ease-in-out infinite alternate;
+}
+
+.skeleton-short {
+  width: 55%;
+}
+
+.skeleton-out {
+  justify-items: end;
+  margin-left: 25%;
+}
+
+@keyframes skeleton-pulse {
+  from { opacity: 0.45; }
+  to { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton-bar {
+    animation: none;
+  }
 }

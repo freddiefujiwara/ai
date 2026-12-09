@@ -2477,7 +2477,12 @@ onBeforeUnmount(() => {
         </details>
         <button v-else class="danger-btn" type="button" @click="askDeleteAll('chat')">全削除</button>
       </div>
-      <p v-if="listLoading" class="meta"><span class="spinner"></span>読み込んでいます…</p>
+      <div v-if="listLoading" class="meta list-loading" role="status" aria-busy="true">
+        <p class="loading-line"><span class="spinner"></span>会話の一覧を読み込んでいます…</p>
+        <div class="skeleton-cards" aria-hidden="true">
+          <div v-for="n in 3" :key="n" class="skeleton-card"><span class="skeleton-bar skeleton-title"></span><span class="skeleton-bar skeleton-short"></span></div>
+        </div>
+      </div>
       <p v-else-if="requests.length === 0" class="meta">まだ会話がありません。「新しい依頼」から始められます。</p>
       <p v-else-if="filteredRequests.length === 0" class="meta">該当する依頼がありません。</p>
       <ul v-else class="request-list">
@@ -2556,7 +2561,13 @@ onBeforeUnmount(() => {
         <p class="send-failed-text"><strong>送信できませんでした。</strong>{{ currentFailedSend.reason }}<template v-if="!currentFailedSend.tooLong"> 入力欄には文を残してあります。</template></p>
         <button v-if="!currentFailedSend.tooLong" class="primary-btn send-retry" type="button" :disabled="sending || threadLoading" @click="resendFailed">再送</button>
       </div>
-      <p v-if="threadLoading" class="meta thread-loading"><span class="spinner"></span>読み込んでいます…</p>
+      <div v-if="threadLoading" class="meta thread-loading" role="status" aria-busy="true">
+        <p class="loading-line"><span class="spinner"></span>会話を読み込んでいます…</p>
+        <div class="skeleton-cards" aria-hidden="true">
+          <div class="skeleton-card skeleton-in"><span class="skeleton-bar"></span><span class="skeleton-bar skeleton-short"></span></div>
+          <div class="skeleton-card skeleton-out"><span class="skeleton-bar skeleton-short"></span></div>
+        </div>
+      </div>
       <div v-else class="messages">
         <template v-for="(m, i) in displayMessages" :key="i">
         <div v-if="m.sep" class="date-sep" role="separator"><span>{{ m.sep }}</span></div>
