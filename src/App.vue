@@ -1046,15 +1046,24 @@ const filteredRequests = computed(() => {
   if (!q) return requests.value;
   return requests.value.filter((r) => `${displayTitle(r)} ${r.preview || ''}`.toLowerCase().includes(q));
 });
+// 日付グループの折りたたみ (ラベルを押して開閉。検索中は全部開く)。
+const collapsedGroups = ref(new Set());
+function toggleGroup(label) {
+  const next = new Set(collapsedGroups.value);
+  if (next.has(label)) next.delete(label); else next.add(label);
+  collapsedGroups.value = next;
+}
 const listRows = computed(() => {
   const rows = [];
   let last = '';
+  const searching = listQuery.value.trim() !== '';
   for (const r of filteredRequests.value) {
     const label = dateGroupLabel(r.last_activity_at || r.created_at);
     if (label !== last) {
-      rows.push({ type: 'label', key: `label-${label}`, label });
+      rows.push({ type: 'label', key: `label-${label}`, label, collapsed: !searching && collapsedGroups.value.has(label) });
       last = label;
     }
+    if (!searching && collapsedGroups.value.has(label)) continue;
     rows.push({ type: 'item', key: r.id, r });
   }
   return rows;
@@ -2381,7 +2390,7 @@ onBeforeUnmount(() => {
       <p v-else-if="filteredRequests.length === 0" class="meta">該当する依頼がありません。</p>
       <ul v-else class="request-list">
         <template v-for="row in listRows" :key="row.key">
-        <li v-if="row.type === 'label'" class="list-group-label">{{ row.label }}</li>
+        <li v-if="row.type === 'label'" class="list-group-label"><button type="button" class="group-toggle" :aria-expanded="!row.collapsed" @click="toggleGroup(row.label)">{{ row.collapsed ? '▸' : '▾' }} {{ row.label }}</button></li>
         <li v-else class="request-item" :class="{ current: sideStyled && view === 'thread' && row.r.id === currentId }">
           <div v-if="confirmDeleteId === row.r.id" class="delete-confirm">
             <p>この会話を削除しますか？メッセージもすべて削除されます。</p>
@@ -2577,8 +2586,8 @@ onBeforeUnmount(() => {
       <div class="foot-links">
         <a href="https://freddiefujiwara.com/" target="_blank" rel="noopener">トップ <span class="arr">↗</span></a>
       </div>
-      <section v-if="session && session.role === 'owner'" class="share-link-box panel">
-        <h2 class="share-link-title">一時アクセスリンク</h2>
+      <details v-if="session && session.role === 'owner'" class="share-link-box panel">
+        <summary class="share-link-title">一時アクセスリンク</summary>
         <p class="share-link-desc">ログイン不要で1か月間このページを使えるURLを発行します。新しいURLを発行すると、前のURLは無効になります。この画面を閉じると発行したURLは再表示できません。</p>
         <p v-if="issuedShareLink && issuedShareLinkExpiresAt" class="share-link-status">有効なリンクがあります（{{ formatDateTime(issuedShareLinkExpiresAt) }} まで）。</p>
         <div v-if="confirmIssueShareLink" class="delete-confirm share-link-confirm">
@@ -2608,7 +2617,7 @@ onBeforeUnmount(() => {
           <p class="share-link-note">この URL を表示できるのは発行直後だけです（サーバーには控えがありません）。必要な場合は今のうちにコピーして控えてください。</p>
         </div>
         <p v-if="shareLinkError" class="error" role="status">{{ shareLinkError }}</p>
-      </section>
+      </details>
       <p class="copy">© {{ year }} freddiefujiwara.com</p>
     </footer>
   </main>
