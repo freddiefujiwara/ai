@@ -79,11 +79,17 @@ export function uploadImage(sessionToken, image, opts) {
   return postJson(body, opts);
 }
 
+// スライス送信のタイムアウト。8MiBのスライスでもbase64で約11MBに
+// なるので既定より長く取る。最後のスライスはサーバー側で結合
+// (Drive resumable upload への中継) が走り、100MBでも数分かかり
+// うるため、さらに長い VIDEO_FINAL_CHUNK_TIMEOUT_MS を使う
+// (120秒では結合の途中で切れて「失敗」表示になる事故があった)。
+export const VIDEO_CHUNK_TIMEOUT_MS = 120000;
+export const VIDEO_FINAL_CHUNK_TIMEOUT_MS = 300000;
+
 // 動画の1スライスを送る (action: upload_chunk)。-> 途中は
 // { ok, received, total }、最後のスライスは upload と同じ
 // { ok, attachment: {name, url, fileId, contentType} }。
-// 8MiBのスライスでもbase64で約11MBになるので、既定より長い
-// タイムアウトを使う。
 export function uploadVideoChunk(sessionToken, chunk, opts) {
   const body = {
     action: 'upload_chunk',
@@ -95,7 +101,7 @@ export function uploadVideoChunk(sessionToken, chunk, opts) {
     contentType: (chunk && chunk.contentType) || '',
     dataBase64: (chunk && chunk.dataBase64) || '',
   };
-  return postJson(body, { timeoutMs: 120000, ...opts });
+  return postJson(body, { timeoutMs: VIDEO_CHUNK_TIMEOUT_MS, ...opts });
 }
 
 // 動画を分割してアップロードする。1回のPOSTがGASの受信上限
@@ -113,9 +119,13 @@ export async function uploadVideo(sessionToken, file, opts = {}) {
   let last = null;
   for (let i = 0; i < chunks.length; i += 1) {
     const dataBase64 = await readVideoChunk(chunks[i]);
+    // 最後のスライスだけサーバー側の結合が入るのでタイムアウトを延ばす。
+    const timeoutMs = i === chunks.length - 1
+      ? VIDEO_FINAL_CHUNK_TIMEOUT_MS
+      : VIDEO_CHUNK_TIMEOUT_MS;
     last = await uploadVideoChunk(sessionToken, {
       uploadId, index: i, total: chunks.length, name, contentType, dataBase64,
-    }, rest);
+    }, { timeoutMs, ...rest });
     if (onProgress) onProgress(i + 1, chunks.length);
   }
   return last;
