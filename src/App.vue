@@ -2,7 +2,7 @@
 import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
 import { GOOGLE_CLIENT_ID, API_URL } from './config.js';
 import { loadSession, saveSession, clearSession } from './lib/session.js';
-import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, rename, deleteRequest, uploadImage, uploadVideo } from './lib/api.js';
+import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, rename, markRead, deleteRequest, uploadImage, uploadVideo } from './lib/api.js';
 import { createGroqDirectClient } from './lib/groq-direct.js';
 import { tabTitle } from './lib/tabTitle.js';
 import { sendErrorReason } from './lib/sendError.js';
@@ -486,6 +486,7 @@ const savingTitle = ref(false);
 let pollTimer = null;
 // 詳細の取得 (result) が応答待ちの間は、ポーリングから次の取得を
 // 重ねて呼ばない。応答が遅いと取得が積み重なって遅くなるため。
+const readReported = new Set();
 let threadFetchesInFlight = 0;
 let pollIntervalMs = 0;
 // 会話のポーリング間隔: 返信待ち (pending) は5秒、タイムアウト後は
@@ -1393,6 +1394,15 @@ async function refreshThread({ replace = false, fast = false } = {}) {
     if (data.status === 'replied') {
       seenMap.value = markSeen(seenMap.value || {}, currentId.value, data.round);
       saveSeen(seenMap.value);
+      // サーバーにも既読を伝える (RSS は未読の Instinct の返信だけ出す)。
+      // 返信の回ごとに1回だけ。失敗しても画面には影響させない。
+      if (currentEngine.value === 'instinct') {
+        const key = targetId + ':' + data.round;
+        if (!readReported.has(key)) {
+          readReported.add(key);
+          markRead(session.value.token, targetId).catch(() => { readReported.delete(key); });
+        }
+      }
     }
     cacheThread(targetId, {
       messages: messages.value, status: data.status, title: currentTitle.value, engine: currentEngine.value,
