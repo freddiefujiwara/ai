@@ -9,7 +9,7 @@ vi.mock('../src/lib/api.js', () => ({
   answer: vi.fn(),
   result: vi.fn(),
   listRequests: vi.fn(),
-  rename: vi.fn(),
+  rename: vi.fn(), markRead: vi.fn().mockResolvedValue({ ok: true }),
   deleteRequest: vi.fn(),
 }));
 

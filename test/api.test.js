@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { postJson, getJson, exchangeSession, shareLogin, issueShareLink, ask, answer, rename, deleteRequest, listRequests, uploadImage, uploadVideoChunk, uploadVideo, VIDEO_CHUNK_TIMEOUT_MS, VIDEO_FINAL_CHUNK_TIMEOUT_MS } from '../src/lib/api.js';
+import { postJson, getJson, exchangeSession, shareLogin, issueShareLink, ask, answer, rename, markRead, deleteRequest, listRequests, uploadImage, uploadVideoChunk, uploadVideo, VIDEO_CHUNK_TIMEOUT_MS, VIDEO_FINAL_CHUNK_TIMEOUT_MS } from '../src/lib/api.js';
 
 function okFetcher(data, seen) {
   return vi.fn(async (url, init) => {
@@ -224,5 +224,14 @@ describe('result collect option', () => {
     await result('tok', 'id1', { collect: false, fetcher, apiUrl: 'https://x.invalid/exec' });
     expect(seen[0]).not.toContain('collect=');
     expect(seen[1]).toContain('collect=0');
+  });
+});
+
+describe('markRead', () => {
+  it('sends the mark_read body', async () => {
+    const seen = [];
+    const f = okFetcher({ ok: true, id: 'x', read_at: '2026-12-10T00:00:00.000Z' }, seen);
+    await markRead('s', 'x', { apiUrl: 'https://example.invalid/exec', fetcher: f });
+    expect(JSON.parse(seen[0].init.body)).toEqual({ action: 'mark_read', sessionToken: 's', id: 'x' });
   });
 });
