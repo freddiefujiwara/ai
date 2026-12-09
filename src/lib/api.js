@@ -186,6 +186,12 @@ export function result(sessionToken, id, opts = {}) {
 
 // 会話の一覧 (新しい順)。-> { ok, requests: [{id, status, round, ...}] }
 // opts.kind を渡すと種別で絞る (例: 'translate')。新バックエンドは
+// メッセージ本文の検索。-> { ok, requests: [{ id, ..., matches, snippet }] }
+// (ai-gas が未対応の間は unknown action で失敗する。呼び側は無視する)
+export function searchRequests(sessionToken, q, opts) {
+  return getJson({ action: 'search', sessionToken, q }, opts);
+}
+
 // 未指定では通常の会話 (chat) だけを返し、種別指定ではその種別だけを
 // 返す。旧バックエンドは kind を無視して従来どおり全件を返す。
 export function listRequests(sessionToken, opts = {}) {
