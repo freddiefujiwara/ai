@@ -1801,6 +1801,8 @@ button.ghost.active {
 .pending-note.stopped {
   flex-wrap: wrap;
   gap: 8px;
+}
+
 .date-sep {
   display: flex;
   justify-content: center;
@@ -1827,6 +1829,8 @@ button.ghost.active {
   border: 1px solid var(--border);
   border-radius: 999px;
   cursor: pointer;
+}
+
 .send-failed {
   display: flex;
   align-items: center;
