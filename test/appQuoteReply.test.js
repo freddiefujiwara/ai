@@ -49,6 +49,10 @@ describe('quote reply', () => {
     await flush(); await flush();
     const buttons = el.querySelectorAll('.bubble-quote');
     expect(buttons).toHaveLength(1);
+    // 引用して返信 and コピー sit in one actions row so they share the same pill height
+    const row = buttons[0].closest('.bubble-actions');
+    expect(row).not.toBeNull();
+    expect(row.querySelector('.copy-btn')).not.toBeNull();
     buttons[0].click();
     await nextTick();
     expect(el.querySelector('.composer textarea').value).toBe('> 一行目\n> 二行目\n\n');
