@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { postJson, getJson, exchangeSession, shareLogin, issueShareLink, ask, answer, rename, deleteRequest, listRequests, uploadImage, uploadVideoChunk, uploadVideo } from '../src/lib/api.js';
+import { postJson, getJson, exchangeSession, shareLogin, issueShareLink, ask, answer, rename, deleteRequest, listRequests, uploadImage, uploadVideoChunk, uploadVideo, VIDEO_CHUNK_TIMEOUT_MS, VIDEO_FINAL_CHUNK_TIMEOUT_MS } from '../src/lib/api.js';
 
 function okFetcher(data, seen) {
   return vi.fn(async (url, init) => {
@@ -79,6 +79,45 @@ describe('api wrapper', () => {
       action: 'upload_chunk', sessionToken: 's', uploadId: 'up-1',
       index: 0, total: 2, name: 'c.mp4', contentType: 'video/mp4', dataBase64: 'QUJD',
     });
+  });
+
+  it('video chunk timeouts: the final chunk (server-side assembly) gets longer', () => {
+    expect(VIDEO_CHUNK_TIMEOUT_MS).toBe(120000);
+    expect(VIDEO_FINAL_CHUNK_TIMEOUT_MS).toBe(300000);
+    expect(VIDEO_FINAL_CHUNK_TIMEOUT_MS).toBeGreaterThan(VIDEO_CHUNK_TIMEOUT_MS);
+  });
+
+  it('uploadVideo lets the final chunk run past the slice timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      const { VIDEO_CHUNK_BYTES } = await import('../src/lib/attachVideo.js');
+      const file = new File([new Uint8Array(VIDEO_CHUNK_BYTES + 4)], 'c.mp4', { type: 'video/mp4' });
+      let calls = 0;
+      const f = vi.fn((url, init) => {
+        calls += 1;
+        if (calls === 1) {
+          return Promise.resolve({ ok: true, status: 200, json: async () => ({ ok: true, received: 1, total: 2 }) });
+        }
+        // The final chunk's response never arrives on its own.
+        return new Promise((_, reject) => {
+          init.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')));
+        });
+      });
+      const p = uploadVideo('s', file, { apiUrl: 'https://example.invalid/exec', fetcher: f, retries: 0 });
+      const assertion = expect(p).rejects.toThrow();
+      // Past the slice timeout the upload must still be waiting: the
+      // final chunk carries the longer assembly timeout.
+      await vi.advanceTimersByTimeAsync(VIDEO_CHUNK_TIMEOUT_MS + 1);
+      expect(calls).toBe(2);
+      let settled = false;
+      p.catch(() => { settled = true; });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(settled).toBe(false);
+      await vi.advanceTimersByTimeAsync(VIDEO_FINAL_CHUNK_TIMEOUT_MS);
+      await assertion;
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('uploadVideo slices the file and posts the chunks in order', async () => {
