@@ -204,7 +204,7 @@ describe('送信と入力欄', () => {
     for (let i = 0; i < 10; i += 1) await flush();
     expect(el.querySelector('.composer textarea').value).toBe('この画面を見て');
     expect(el.querySelectorAll('.attach-thumb')).toHaveLength(1);
-    expect(el.querySelector('.thread-screen .error').textContent).toContain('送信できませんでした');
+    expect(el.querySelector('.thread-screen .send-failed').textContent).toContain('送信できませんでした');
     // 入力が戻っているので、そのままもう一度送れる。
     ask.mockImplementation(async () => ({ ok: true, id: 'new-1', status: 'pending', round: 1, engine: 'Muse' }));
     submit();
