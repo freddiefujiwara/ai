@@ -63,6 +63,21 @@ export function issueShareLink(sessionToken, opts) {
   return postJson({ action: 'issueShareLink', sessionToken }, opts);
 }
 
+// 画像を添付用にアップロードする。-> { ok, attachment: {name, url, fileId} }
+// ファイルは Drive の API/ai フォルダに保存され、受信画像と同じ
+// 保持ルール (会話の削除・30日パージ・未参照のまま6時間の孤児掃除)
+// で消える。送るときは ask/answer に fileId だけを渡す。
+export function uploadImage(sessionToken, image, opts) {
+  const body = {
+    action: 'upload',
+    sessionToken,
+    name: (image && image.name) || 'image',
+    contentType: (image && image.contentType) || '',
+    dataBase64: (image && image.dataBase64) || '',
+  };
+  return postJson(body, opts);
+}
+
 // 新しい依頼を送る。-> { ok, id, status, engine }
 // engine は 'Muse' (メール橋・非同期) / 'groq' (即時応答) /
 // 'instinct' (Slack 経由・非同期)。省略時はサーバー側の既定
@@ -73,13 +88,14 @@ export function issueShareLink(sessionToken, opts) {
 // 版でのみ意味を持ち、旧バックエンドは無視する (後方互換)。翻訳の
 // 依頼では呼び出し側が 'translate' を渡し、通常の会話では渡さない。
 export function ask(sessionToken, prompt, engine, opts = {}) {
-  const { model, kind, ...rest } = opts || {};
+  const { model, kind, attachments, ...rest } = opts || {};
   const body = { action: 'ask', sessionToken, prompt };
   if (engine === 'groq' || engine === 'instinct') {
     body.engine = engine;
     if (engine === 'groq' && model) body.model = model;
   }
   if (kind) body.kind = kind;
+  if (attachments && attachments.length) body.attachments = attachments;
   return postJson(body, rest);
 }
 
@@ -87,9 +103,10 @@ export function ask(sessionToken, prompt, engine, opts = {}) {
 // opts.model は Groq 会話の続きでのモデル指定。呼び出し側が Groq
 // 会話のときだけ渡す (サーバーも Groq 経路でのみ使う)。
 export function answer(sessionToken, id, text, opts = {}) {
-  const { model, ...rest } = opts || {};
+  const { model, attachments, ...rest } = opts || {};
   const body = { action: 'answer', sessionToken, id, text };
   if (model) body.model = model;
+  if (attachments && attachments.length) body.attachments = attachments;
   return postJson(body, rest);
 }
 

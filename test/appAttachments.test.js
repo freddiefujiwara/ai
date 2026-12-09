@@ -1,0 +1,214 @@
+// 添付画像のUI: 📎ボタン、プレビュー、送信時の attachments、
+// 会話ごとの保持と Groq での非表示。全てダミーデータ。
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createApp } from 'vue';
+
+vi.mock('../src/lib/api.js', () => ({
+  exchangeSession: vi.fn(),
+  shareLogin: vi.fn(),
+  issueShareLink: vi.fn(),
+  ask: vi.fn(),
+  answer: vi.fn(),
+  result: vi.fn(),
+  listRequests: vi.fn(),
+  rename: vi.fn(),
+  deleteRequest: vi.fn(),
+  uploadImage: vi.fn(),
+}));
+
+// FileReader/canvas は jsdom と fake timers で不安定なので、前処理は
+// スタブする (実体は attachImage.test.js が検証する)。
+vi.mock('../src/lib/attachImage.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    shrinkImage: vi.fn(async (file) => ({
+      name: file.name, contentType: file.type, dataBase64: 'QUJD',
+    })),
+  };
+});
+
+import App from '../src/App.vue';
+import { ask, answer, result, listRequests, uploadImage } from '../src/lib/api.js';
+
+const mk = (id, preview, engine) => ({
+  id, status: 'replied', round: 1, engine: engine || 'Muse',
+  created_at: '2026-11-25T01:00:00.000Z', last_activity_at: '2026-11-25T01:00:00.000Z',
+  title: '', preview,
+});
+
+let app;
+let el;
+
+async function flush() {
+  await vi.advanceTimersByTimeAsync(0);
+  await vi.advanceTimersByTimeAsync(0);
+}
+
+const png = (name) => new File([new Uint8Array([1, 2, 3])], name, { type: 'image/png' });
+
+function drop(files) {
+  const form = el.querySelector('.composer');
+  const evt = new Event('drop', { bubbles: true, cancelable: true });
+  Object.defineProperty(evt, 'dataTransfer', { value: { files } });
+  form.dispatchEvent(evt);
+}
+
+async function dropAndSettle(files) {
+  drop(files);
+  // 画像の読み込みとアップロードの Promise を回す。
+  for (let i = 0; i < 6; i += 1) await flush();
+}
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  window.history.pushState(null, '', '/');
+  localStorage.clear();
+  sessionStorage.clear();
+  localStorage.setItem(
+    'ai:session:v1',
+    JSON.stringify({ token: 'dummy', role: 'owner', expiresAt: '2999-01-01T00:00:00.000Z' }),
+  );
+  localStorage.setItem('ai:seen:v1', '{}');
+  document.body.innerHTML = '';
+  el = document.createElement('div');
+  document.body.appendChild(el);
+  listRequests.mockImplementation(async () => ({ ok: true, requests: [mk('c1', '質問A', 'instinct')] }));
+  result.mockImplementation(async (_t, id) => {
+    // 送信直後の取り直しで、サーバーは送信メッセージの attachments を返す。
+    const lastAsk = ask.mock.calls.length ? ask.mock.calls[ask.mock.calls.length - 1][3] : null;
+    const atts = (lastAsk && lastAsk.attachments) || [];
+    const sent = atts.length
+      ? [{
+        round: 1, direction: 'out', text: 'この画面を見て', at: '2026-11-25T01:00:00.000Z',
+        attachments: atts.map((a) => ({ name: `${a.fileId}.png`, url: `https://lh3.googleusercontent.com/d/${a.fileId}`, fileId: a.fileId })),
+      }]
+      : [];
+    return {
+      ok: true, id, status: 'replied', round: 1, title: '', engine: 'instinct',
+      messages: sent.length
+        ? sent
+        : [{ round: 1, direction: 'out', text: '依頼です', at: '2026-11-25T01:00:00.000Z' }],
+    };
+  });
+  uploadImage.mockImplementation(async (_t, image) => ({
+    ok: true,
+    attachment: {
+      name: image.name,
+      url: `https://lh3.googleusercontent.com/d/${image.name}`,
+      fileId: `fid-${image.name}`,
+    },
+  }));
+  ask.mockImplementation(async () => ({ ok: true, id: 'new-1', status: 'pending', round: 1, engine: 'Muse' }));
+  answer.mockImplementation(async () => ({ ok: true, id: 'c1', status: 'pending', round: 2 }));
+});
+
+afterEach(() => {
+  if (app) app.unmount();
+  app = null;
+  vi.useRealTimers();
+  vi.clearAllMocks();
+});
+
+async function mount() {
+  app = createApp(App);
+  app.mount(el);
+  await flush();
+  [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
+  await flush();
+  el.querySelector('.nav-menu')?.click();
+  await flush();
+}
+
+async function openNewRequest() {
+  if (!el.querySelector('.new-request')) { el.querySelector('.nav-menu')?.click(); await flush(); }
+  el.querySelector('.new-request').click();
+  await flush();
+}
+
+async function openRow(i) {
+  if (!el.querySelector('.request-row')) { el.querySelector('.nav-menu')?.click(); await flush(); }
+  el.querySelectorAll('.request-row')[i].click();
+  await flush();
+}
+
+describe('attachments UI', () => {
+  it('shows the 📎 button for Muse/Instinct and hides it for Groq', async () => {
+    await mount();
+    await openNewRequest();
+    expect(el.querySelector('.attach-btn')).toBeTruthy();
+    const groq = [...el.querySelectorAll('.engine-option')].find((b) => b.textContent.includes('Groq'));
+    groq.click();
+    await flush();
+    expect(el.querySelector('.attach-btn')).toBeNull();
+    const instinct = [...el.querySelectorAll('.engine-option')].find((b) => b.textContent.includes('Instinct'));
+    instinct.click();
+    await flush();
+    expect(el.querySelector('.attach-btn')).toBeTruthy();
+  });
+
+  it('uploads dropped images, sends their fileIds and clears the preview', async () => {
+    await mount();
+    await openNewRequest();
+    await dropAndSettle([png('a.png'), png('b.png')]);
+    expect(uploadImage).toHaveBeenCalledTimes(2);
+    expect(el.querySelectorAll('.attach-thumb')).toHaveLength(2);
+    el.querySelector('.composer textarea').value = 'この画面を見て';
+    el.querySelector('.composer textarea').dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+    el.querySelector('.composer').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    for (let i = 0; i < 6; i += 1) await flush();
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0][3].attachments).toEqual([{ fileId: 'fid-a.png' }, { fileId: 'fid-b.png' }]);
+    for (let i = 0; i < 6; i += 1) await flush();
+    expect(el.querySelectorAll('.attach-thumb')).toHaveLength(0);
+    // 送ったばかりの吹き出しに画像が出る。
+    const imgs = el.querySelectorAll('.bubble.out .attachment-img');
+    expect(imgs.length).toBe(2);
+  });
+
+  it('limits to four images and refuses others', async () => {
+    await mount();
+    await openNewRequest();
+    await dropAndSettle([png('1.png'), png('2.png'), png('3.png'), png('4.png'), png('5.png')]);
+    expect(el.querySelectorAll('.attach-thumb')).toHaveLength(4);
+    expect(el.querySelector('.attach-error').textContent).toContain('4枚');
+    expect(el.querySelector('.attach-btn').disabled).toBe(true);
+    expect(uploadImage).toHaveBeenCalledTimes(4);
+  });
+
+  it('× removes an image before sending', async () => {
+    await mount();
+    await openNewRequest();
+    await dropAndSettle([png('a.png')]);
+    expect(el.querySelectorAll('.attach-thumb')).toHaveLength(1);
+    el.querySelector('.attach-remove').click();
+    await flush();
+    expect(el.querySelectorAll('.attach-thumb')).toHaveLength(0);
+  });
+
+  it('keeps attachments per conversation like drafts', async () => {
+    await mount();
+    // 既存会話を開いて添付し、新しい依頼画面へ移って戻ると残っている。
+    await openRow(0);
+    await dropAndSettle([png('c.png')]);
+    expect(el.querySelectorAll('.attach-thumb')).toHaveLength(1);
+    await openNewRequest();
+    expect(el.querySelectorAll('.attach-thumb')).toHaveLength(0);
+    await openRow(0);
+    expect(el.querySelectorAll('.attach-thumb')).toHaveLength(1);
+  });
+
+  it('answer carries attachments in an existing conversation', async () => {
+    await mount();
+    await openRow(0);
+    await dropAndSettle([png('z.png')]);
+    el.querySelector('.composer textarea').value = '続きです';
+    el.querySelector('.composer textarea').dispatchEvent(new Event('input', { bubbles: true }));
+    await flush();
+    el.querySelector('.composer').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    for (let i = 0; i < 6; i += 1) await flush();
+    expect(answer).toHaveBeenCalledTimes(1);
+    expect(answer.mock.calls[0][3].attachments).toEqual([{ fileId: 'fid-z.png' }]);
+  });
+});

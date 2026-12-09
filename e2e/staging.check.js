@@ -1173,6 +1173,15 @@ test("ai staging header tabs switch screens, drive the URL and fit at phone widt
   await expect(page.locator(".composer textarea")).toBeVisible();
   await expect(tabList).toHaveClass(/active/);
   await expect(page).toHaveURL(/\/ai\/staging\/new\/muse$/);
+
+  // Image attachments: the 📎 button shows for Muse/Instinct and
+  // hides for Groq (which cannot handle images).
+  await expect(page.locator(".composer .attach-btn")).toBeVisible();
+  await page.locator(".engine-option", { hasText: "Groq" }).click();
+  await expect(page.locator(".composer .attach-btn")).toHaveCount(0);
+  await page.locator(".engine-option", { hasText: "Muse" }).click();
+  await expect(page.locator(".composer .attach-btn")).toBeVisible();
+  await expect(page).toHaveURL(/\/ai\/staging\/new\/muse$/);
   if ((page.viewportSize()?.width ?? 0) >= 900) {
     // Desktop: two panes. The list stays in the sidebar next to the
     // new-request screen, so there is no 「‹ 一覧」 button.
