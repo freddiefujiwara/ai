@@ -89,11 +89,11 @@ describe('URL carries the view and the selections as a path', () => {
     expect(window.history.length).toBe(before + 1); // only mountAt's pushState
   });
 
-  it('opens the list directly from /ai/list', async () => {
+  it('/ai/list no longer exists: it opens the default 翻訳 screen', async () => {
     await mountAt('/ai/list');
-    expect(el.querySelector('.req-title')?.textContent).toContain('URL確認用の会話');
-    expect(tab('依頼').classList.contains('active')).toBe(true);
-    expect(window.location.pathname).toBe('/ai/list');
+    expect(el.querySelector('.translate-input')).not.toBeNull();
+    expect(tab('翻訳').classList.contains('active')).toBe(true);
+    expect(window.location.pathname).not.toContain('/list');
   });
 
   it('restores the translate selections from the path', async () => {
@@ -157,8 +157,10 @@ describe('URL carries the view and the selections as a path', () => {
     tab('依頼').click();
     await flush();
     expect(window.history.length).toBe(before + 1);
-    expect(window.location.pathname).toBe('/ai/list');
+    expect(window.location.pathname).toBe('/ai/new/muse');
 
+    el.querySelector('.nav-menu').click();
+    await flush();
     el.querySelector('.request-row').click();
     await flush();
     expect(window.history.length).toBe(before + 2);
@@ -170,7 +172,7 @@ describe('URL carries the view and the selections as a path', () => {
     await mountAt('/ai/translate/ja-zh/muse');
     tab('依頼').click();
     await flush();
-    expect(el.querySelector('.req-title')).not.toBeNull();
+    expect(el.querySelector('.composer')).not.toBeNull();
 
     window.history.pushState(null, '', '/ai/translate/ja-zh/muse');
     window.dispatchEvent(new PopStateEvent('popstate'));
@@ -184,7 +186,7 @@ describe('URL carries the view and the selections as a path', () => {
   });
 
   it('popstate opens the conversation named by the path', async () => {
-    await mountAt('/ai/list');
+    await mountAt('/ai/new');
     window.history.pushState(null, '', '/ai/c1');
     window.dispatchEvent(new PopStateEvent('popstate'));
     await flush();
@@ -267,10 +269,10 @@ describe('translate default model follows the languages', () => {
 });
 
 describe('legacy query URLs (PR #21) migrate to paths', () => {
-  it('opens the list from ?v=list and rewrites the URL to /ai/list', async () => {
+  it('?v=list (the removed list screen) falls back to the 翻訳 screen', async () => {
     await mountAt('/ai/?v=list');
-    expect(el.querySelector('.req-title')?.textContent).toContain('URL確認用の会話');
-    expect(window.location.pathname).toBe('/ai/list');
+    expect(el.querySelector('.translate-input')).not.toBeNull();
+    expect(window.location.pathname).not.toContain('/list');
     expect(window.location.search).toBe('');
   });
 
@@ -300,9 +302,9 @@ describe('legacy query URLs (PR #21) migrate to paths', () => {
   });
 
   it('drops the internal ?rv= reload marker once loaded', async () => {
-    await mountAt('/ai/list?rv=1234567890');
-    expect(el.querySelector('.req-title')?.textContent).toContain('URL確認用の会話');
-    expect(window.location.pathname).toBe('/ai/list');
+    await mountAt('/ai/new?rv=1234567890');
+    expect(el.querySelector('.composer')).not.toBeNull();
+    expect(window.location.pathname).toBe('/ai/new/muse');
     expect(window.location.search).toBe('');
   });
 });

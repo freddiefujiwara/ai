@@ -55,25 +55,26 @@ afterEach(() => {
 });
 
 describe('desktop two-pane layout', () => {
-  it('shows the sidebar next to an empty pane on the list', async () => {
-    await mountWide('/ai/list');
+  it('shows the sidebar next to the new-request screen', async () => {
+    await mountWide('/ai/new');
     expect(el.querySelector('.requests-layout.two-pane .req-sidebar .request-row')).not.toBeNull();
-    expect(el.querySelector('.req-pane.pane-empty')).not.toBeNull();
+    expect(el.querySelector('.req-pane .composer')).not.toBeNull();
     // refresh and unread live in the sidebar, not the header
     expect(el.querySelector('.site-nav .nav-refresh')).toBeNull();
     expect(el.querySelector('.req-sidebar .side-refresh')).not.toBeNull();
   });
 
-  it('keeps the sidebar while a conversation is open, highlights it, and hides the back button', async () => {
+  it('keeps the sidebar while a conversation is open, highlights it, and has no back button or drawer button', async () => {
     await mountWide('/ai/c1/instinct');
     expect(el.querySelector('.req-sidebar .request-item.current')).not.toBeNull();
     expect(el.querySelector('.req-pane .thread-head')).not.toBeNull();
     expect(el.querySelector('.thread-head .back-btn')).toBeNull();
+    expect(el.querySelector('.nav-menu')).toBeNull();
     expect(el.textContent).toContain('依頼です');
   });
 
   it('opens a conversation from the sidebar without leaving the two-pane layout', async () => {
-    await mountWide('/ai/list');
+    await mountWide('/ai/new');
     el.querySelector('.req-sidebar .request-row').click();
     await flush();
     expect(el.querySelector('.req-sidebar .request-row')).not.toBeNull();

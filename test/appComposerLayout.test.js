@@ -84,5 +84,7 @@ describe('会話タブの入力フォームの配置', () => {
 async function openNewRequest() {
   [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.trim() === '依頼').click();
   await flush();
+  el.querySelector('.nav-menu')?.click();
+  await flush();
   el.querySelector('.new-request').click();
 }

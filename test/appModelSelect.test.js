@@ -120,6 +120,8 @@ describe('groq model select in chat', () => {
     // The default screen is the translate panel; go to the list via the 一覧 tab.
     [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
     await flush();
+    el.querySelector('.nav-menu')?.click();
+    await flush();
     el.querySelector('.request-row').click();
     await flush();
 
@@ -141,6 +143,8 @@ describe('groq model select in chat', () => {
 // 新しい依頼は、依頼タブ (一覧) の「新しい依頼」ボタンから始める。
 async function openNewRequest() {
   [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.trim() === '依頼').click();
+  await flush();
+  el.querySelector('.nav-menu')?.click();
   await flush();
   el.querySelector('.new-request').click();
 }

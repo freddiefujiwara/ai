@@ -76,6 +76,8 @@ describe('list background polling and unread flags', () => {
     // the 一覧 tab (mount fetches once, the tab navigation fetches again).
     [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
     await flush();
+    el.querySelector('.nav-menu')?.click();
+    await flush();
 
     // Initial load: thread shown, no unread flag yet.
     expect(mainListCalls()).toBe(2);
@@ -91,30 +93,32 @@ describe('list background polling and unread flags', () => {
     expect(mainListCalls()).toBeGreaterThanOrEqual(3);
     expect(el.querySelector('.unread-dot')).not.toBeNull();
     expect(el.querySelector('.unread-pill')?.textContent).toContain('未読 1');
+    expect(el.querySelector('.nav-menu .menu-badge')?.textContent).toBe('1');
 
     // Opening the thread marks the reply as seen...
     el.querySelector('.request-row').click();
     await flush();
     expect(el.textContent).toContain('返信です');
 
-    // ...and while the thread is open, the list polling stays off
-    // (it must not fight the thread polling).
+    // ...and the list keeps refreshing while the thread is open
+    // (the drawer/sidebar list must stay fresh).
     const callsInThread = mainListCalls();
-    await vi.advanceTimersByTimeAsync(120_000);
+    await vi.advanceTimersByTimeAsync(60_000);
     await flush();
-    expect(mainListCalls()).toBe(callsInThread);
+    expect(mainListCalls()).toBeGreaterThan(callsInThread);
 
-    // Back to the list (popstate): the unread flag is gone.
-    window.history.pushState(null, '', '/ai/?v=list');
-    window.dispatchEvent(new PopStateEvent('popstate'));
+    // Open the drawer again: the unread flag is gone and the header badge too.
+    el.querySelector('.nav-menu').click();
     await flush();
     expect(el.querySelector('.req-title')?.textContent).toContain('ポーリング確認用の会話');
     expect(el.querySelector('.unread-dot')).toBeNull();
     expect(el.querySelector('.unread-pill')).toBeNull();
+    expect(el.querySelector('.nav-menu .menu-badge')).toBeNull();
   });
 
   it('places the manual refresh in the header and runs it as a non-blocking background refresh', async () => {
     let calls = 0;
+    let hangRefresh = false;
     let releaseRefresh;
     listRequests.mockImplementation((token, opts) => {
       // The translate history fetch (kind) is not part of this count.
@@ -122,7 +126,7 @@ describe('list background polling and unread flags', () => {
       calls += 1;
       // Calls 1-2 are the mount fetch and the tab navigation to the
       // list; the hanging promise is for the manual refresh below.
-      if (calls <= 2) {
+      if (!hangRefresh) {
         return Promise.resolve({ ok: true, requests: [{ ...THREAD }] });
       }
       return new Promise((resolve) => {
@@ -140,9 +144,14 @@ describe('list background polling and unread flags', () => {
     // Go to the list via the 一覧 tab (the default screen is the translate panel).
     [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
     await flush();
+    el.querySelector('.nav-menu')?.click();
+    await flush();
 
-    // Reader places refresh in the global header's session-note area,
-    // not in the list action row.
+    // The header refresh shows for an open conversation: open one.
+    el.querySelector('.request-row').click();
+    await flush();
+    const baseCalls = mainListCalls();
+    hangRefresh = true;
     const header = el.querySelector('.site-nav');
     const refresh = header.querySelector('.session-note .nav-refresh');
     expect(refresh).not.toBeNull();
@@ -155,17 +164,18 @@ describe('list background polling and unread flags', () => {
     // the existing list stays on screen (no blocking loading row).
     refresh.click();
     await flush();
-    expect(mainListCalls()).toBe(3);
+    expect(mainListCalls()).toBe(baseCalls + 1);
     expect(refresh.disabled).toBe(true);
     expect(refresh.textContent).toContain('更新中…');
-    expect(el.querySelector('.req-title')?.textContent).toContain('ポーリング確認用の会話');
     expect(el.textContent).not.toContain('読み込んでいます…');
 
     releaseRefresh();
     await flush();
     expect(refresh.disabled).toBe(false);
     expect(refresh.textContent).toContain('更新');
-    expect(header.querySelector('.session-note .unread-pill')?.textContent).toContain('未読 1');
+    expect(header.querySelector('.nav-menu .menu-badge')?.textContent).toBe('1');
+    el.querySelector('.nav-menu').click();
+    await flush();
     expect(el.querySelector('.unread-dot')).not.toBeNull();
   });
 
@@ -179,7 +189,9 @@ describe('list background polling and unread flags', () => {
     // Go to the list via the 一覧 tab (the default screen is the translate panel).
     [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
     await flush();
-    expect(mainListCalls()).toBe(2);
+    el.querySelector('.nav-menu')?.click();
+    await flush();
+    const baseCalls = mainListCalls();
 
     // Hide the page, let 61s pass, then show it again: reader-style
     // foreground refresh fires right away (no full interval wait).
@@ -188,12 +200,12 @@ describe('list background polling and unread flags', () => {
     await vi.advanceTimersByTimeAsync(61_000);
     await flush();
     // While hidden, the interval does not fetch.
-    expect(mainListCalls()).toBe(2);
+    expect(mainListCalls()).toBe(baseCalls);
 
     Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
     document.dispatchEvent(new Event('visibilitychange'));
     await flush();
-    expect(mainListCalls()).toBe(3);
+    expect(mainListCalls()).toBe(baseCalls + 1);
 
     delete document.visibilityState;
   });
@@ -208,6 +220,8 @@ describe('list stays visible while it refreshes', () => {
     await flush();
     [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
     await flush();
+    el.querySelector('.nav-menu')?.click();
+    await flush();
     expect(el.querySelector('.request-row')).not.toBeNull();
 
     // A slow refetch (as when returning to the list): the old rows stay
@@ -217,6 +231,8 @@ describe('list stays visible while it refreshes', () => {
     [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('翻訳')).click();
     await flush();
     [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
+    await flush();
+    el.querySelector('.nav-menu')?.click();
     await flush();
     expect(el.querySelector('.request-row')).not.toBeNull();
     expect(el.querySelector('.request-list ~ .meta .spinner, p.meta .spinner')).toBeNull();

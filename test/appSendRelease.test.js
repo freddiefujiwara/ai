@@ -64,6 +64,8 @@ async function openThread(resultImpl) {
   await flush();
   [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
   await flush();
+  el.querySelector('.nav-menu')?.click();
+  await flush();
   el.querySelector('.request-row').click();
   await flush();
 }

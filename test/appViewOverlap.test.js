@@ -84,6 +84,8 @@ async function mountToList() {
   await flush();
   tabButton('依頼').click();
   await flush();
+  el.querySelector('.nav-menu')?.click();
+  await flush();
 }
 
 describe('view transitions while a thread is loading', () => {
@@ -147,6 +149,8 @@ describe('view transitions while a thread is loading', () => {
     expect(el.querySelector('.thread-loading')).not.toBeNull();
     tabButton('依頼').click();
     await flush();
+    el.querySelector('.nav-menu')?.click();
+    await flush();
     [...el.querySelectorAll('.request-row')].find((r) => r.textContent.includes('次の会話B')).click();
     await flush();
     expect(el.textContent).toContain('Bからの返信です');
@@ -199,6 +203,8 @@ describe('view transitions while a thread is loading', () => {
 // 新しい依頼は、依頼タブ (一覧) の「新しい依頼」ボタンから始める。
 async function openNewRequest() {
   [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.trim() === '依頼').click();
+  await flush();
+  el.querySelector('.nav-menu')?.click();
   await flush();
   el.querySelector('.new-request').click();
 }

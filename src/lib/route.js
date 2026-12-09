@@ -10,7 +10,6 @@
 //         翻訳画面。from は原文言語 (auto | ja | en | zh)、to は
 //         訳先言語 (ja | en | zh)。言語対を省いた translate だけ
 //         でもよい (その場合は既定に倒す)。
-//   list  一覧画面。
 //   new[/<engine>[/<modelKey>]]
 //         新しい会話。例: new/groq/20b、new/muse。
 //   <会話ID>[/<engine>[/<modelKey>]]
@@ -46,6 +45,7 @@ import { TRANSLATE_LANGS, TRANSLATE_SOURCE_AUTO } from './translate.js';
 const ID_PATTERN = /^[A-Za-z0-9_-]+$/;
 
 // 画面を表す予約語。これらは会話IDとしては扱わない。
+// 'list' は廃止した画面名。会話IDとして扱わないよう予約語に残す。
 const RESERVED_SEGMENTS = ['translate', 'list', 'new', 'share'];
 
 export function isThreadId(id) {
@@ -116,7 +116,7 @@ export function parseToParam(value) {
 // ---- パス形式 ----
 
 // ?v= で表していた画面。会話 (パスが表す) はここには無い。
-export const ROUTE_VIEWS = ['translate', 'list', 'new'];
+export const ROUTE_VIEWS = ['translate', 'new'];
 
 export function parseViewParam(value) {
   return ROUTE_VIEWS.includes(value) ? value : null;
@@ -154,9 +154,6 @@ export function parseRoutePath(pathname, base) {
   const head = segs[0];
   const tail = segs.slice(1);
 
-  if (head === 'list') {
-    return tail.length === 0 ? { ...EMPTY_ROUTE, view: 'list' } : { ...EMPTY_ROUTE };
-  }
   if (head === 'new') {
     const eng = parseEngineSegments(tail);
     return eng ? { ...EMPTY_ROUTE, view: 'new', ...eng } : { ...EMPTY_ROUTE };
@@ -208,7 +205,6 @@ export function buildRouteUrl({
     return `${threadPath(threadId, base)}${engineSegments(engine, model).map((s) => `/${s}`).join('')}`;
   }
   const v = ROUTE_VIEWS.includes(view) ? view : 'translate';
-  if (v === 'list') return `${b}list`;
   if (v === 'new') return `${b}new/${engineSegments(engine, model).join('/')}`;
   const pair = `${parseFromParam(from) || TRANSLATE_SOURCE_AUTO}-${parseToParam(to) || 'en'}`;
   return `${b}translate/${pair}/${engineSegments(engine, model).join('/')}`;

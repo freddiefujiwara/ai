@@ -76,6 +76,8 @@ async function mountList() {
   // The default screen is the translate panel; go to the list via the 一覧 tab.
   [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
   await flush();
+  el.querySelector('.nav-menu')?.click();
+  await flush();
   expect(items()).toHaveLength(2);
 }
 
@@ -210,8 +212,12 @@ describe('inline delete confirmation (thread)', () => {
     doIt.click();
     await flush();
     expect(deleteRequest).toHaveBeenCalledWith('dummy', 'c1');
-    // Back on the list, and the deleted conversation is not there
-    // even though the refetch still returns the stale list.
+    // Back on the new-request screen; in the drawer the deleted
+    // conversation is not there even though the refetch still returns
+    // the stale list.
+    expect(el.querySelector('.thread-title')?.textContent).toContain('新しい依頼');
+    el.querySelector('.nav-menu').click();
+    await flush();
     expect(el.querySelector('.request-list')).not.toBeNull();
     expect(itemWith('一件目の会話')).toBeUndefined();
     expect(itemWith('二件目の会話')).not.toBeUndefined();
