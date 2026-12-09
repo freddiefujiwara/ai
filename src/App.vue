@@ -4,6 +4,7 @@ import { GOOGLE_CLIENT_ID, API_URL } from './config.js';
 import { loadSession, saveSession, clearSession } from './lib/session.js';
 import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, rename, markRead, deleteRequest, uploadImage, uploadVideo } from './lib/api.js';
 import { createGroqDirectClient } from './lib/groq-direct.js';
+import { withDateSeparators } from './lib/dateSep.js';
 import { tabTitle } from './lib/tabTitle.js';
 import { sendErrorReason } from './lib/sendError.js';
 import { waitStatus } from './lib/waitStatus.js';
@@ -707,12 +708,44 @@ const threadWaitChip = computed(() => {
 // 送信文は従来どおりプレーンテキストのまま (html は null) で、
 // 翻訳依頼の送信文は指示を取り除いて原文だけを表示する。
 const displayMessages = computed(() =>
-  messages.value.map((m) => ({
+  withDateSeparators(messages.value.map((m) => ({
     ...m,
     text: m.direction === 'out' ? extractOriginalText(m.text) : m.text,
     html: m.direction === 'in' ? renderMarkdown(m.text) : null,
-  })),
+  }))),
 );
+
+// 返信の本文をコピーする。コピーできたら、そのボタンを少しの間
+// 「コピーしました」にする。clipboard が使えない環境では選択コピーに頼る。
+const copiedIndex = ref(-1);
+let copiedTimer = null;
+async function copyReply(m, i) {
+  const text = String(m.text || '');
+  let ok = false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    }
+  } catch {
+    ok = false;
+  }
+  if (!ok) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { ok = document.execCommand('copy'); } catch { ok = false; }
+    document.body.removeChild(ta);
+  }
+  if (!ok) return;
+  copiedIndex.value = i;
+  if (copiedTimer) clearTimeout(copiedTimer);
+  copiedTimer = setTimeout(() => { copiedIndex.value = -1; }, 1500);
+}
 
 function adoptSession(data, role) {
   const s = { token: data.sessionToken, role: role || data.role || 'owner', expiresAt: data.expiresAt || null };
@@ -2169,6 +2202,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  if (copiedTimer) clearTimeout(copiedTimer);
   document.title = baseDocTitle;
   if (nowTimer) clearInterval(nowTimer);
   nowTimer = null;
@@ -2481,9 +2515,12 @@ onBeforeUnmount(() => {
       </div>
       <p v-if="threadLoading" class="meta thread-loading"><span class="spinner"></span>読み込んでいます…</p>
       <div v-else class="messages">
-        <div v-for="(m, i) in displayMessages" :key="i" class="bubble" :class="m.direction">
+        <template v-for="(m, i) in displayMessages" :key="i">
+        <div v-if="m.sep" class="date-sep" role="separator"><span>{{ m.sep }}</span></div>
+        <div class="bubble" :class="m.direction">
           <div v-if="m.html !== null" class="md-body" v-html="m.html"></div>
           <template v-else>{{ m.text }}</template><span class="bubble-meta">{{ formatDateTime(m.at) }}</span>
+          <button v-if="m.direction === 'in'" class="copy-btn" type="button" :aria-label="'この返信をコピー'" @click="copyReply(m, i)">{{ copiedIndex === i ? 'コピーしました' : 'コピー' }}</button>
           <span v-if="m.attachments && m.attachments.length" class="bubble-attachments">
             <template v-for="(a, j) in m.attachments" :key="j">
               <iframe
@@ -2510,6 +2547,7 @@ onBeforeUnmount(() => {
             </template>
           </span>
         </div>
+        </template>
       </div>
       <p v-if="isPending && !threadLoading" class="pending-note"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>返信を待っています（目安1〜2分、最大10分）</p>
       <p v-if="currentStatus === 'timeout' && !threadLoading" class="error">返信がまだ届いていません。届き次第、ここに表示されます。</p>
