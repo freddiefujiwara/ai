@@ -138,7 +138,17 @@ test("ai staging mocked session: titles, loading UI, rename and delete", async (
   await expect(page.locator(".composer textarea")).toBeEnabled();
 
   // Rename from the thread: Enter saves and a rename request is sent.
-  await page.getByRole("button", { name: "名前を変更" }).click();
+  // The conversation header has no rename/delete buttons any more: both
+  // live in the row's ⋯ menu.
+  const openMenuOf = async (text) => {
+    if (await page.locator(".nav-menu").count()) await page.locator(".nav-menu").click();
+    const row = page.locator(".request-item", { hasText: text });
+    await row.locator(".row-menu summary").click();
+    return row;
+  };
+  await expect(page.locator(".thread-head").getByRole("button")).toHaveCount(0);
+  const renameRow = await openMenuOf("最初の依頼文のプレビュー");
+  await renameRow.getByRole("button", { name: "名前を変更" }).click();
   await page.locator(".title-input").fill("新しい名前");
   await page.locator(".title-input").press("Enter");
   await expect(page.locator(".thread-title")).toHaveText("新しい名前");
@@ -150,7 +160,7 @@ test("ai staging mocked session: titles, loading UI, rename and delete", async (
   // browser dialog). Cancel closes it without sending anything;
   // confirming sends the delete and returns to the list without
   // the deleted item.
-  await page.locator(".thread-actions").getByRole("button", { name: "削除", exact: true }).click();
+  await (await openMenuOf("新しい名前")).getByRole("button", { name: "削除", exact: true }).click();
   await expect(page.locator(".thread-actions .delete-confirm")).toContainText("この会話を削除しますか");
   await page
     .locator(".thread-actions .delete-confirm")
@@ -158,7 +168,7 @@ test("ai staging mocked session: titles, loading UI, rename and delete", async (
     .click();
   await expect(page.locator(".thread-actions .delete-confirm")).toHaveCount(0);
   expect(sent.some((s) => s.action === "delete")).toBeFalsy();
-  await page.locator(".thread-actions").getByRole("button", { name: "削除", exact: true }).click();
+  await (await openMenuOf("新しい名前")).getByRole("button", { name: "削除", exact: true }).click();
   await page
     .locator(".thread-actions .delete-confirm")
     .getByRole("button", { name: "本当に削除" })

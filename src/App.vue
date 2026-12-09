@@ -5,6 +5,7 @@ import { loadSession, saveSession, clearSession } from './lib/session.js';
 import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, rename, deleteRequest, uploadImage, uploadVideo } from './lib/api.js';
 import { createGroqDirectClient } from './lib/groq-direct.js';
 import { sendErrorReason } from './lib/sendError.js';
+import { waitStatus } from './lib/waitStatus.js';
 import { normalizeRequests, mergeMessages, threadTitle, statusLabel, shouldPoll, formatDateTime, displayTitle, normalizeEngine, engineLabel } from './lib/chat.js';
 import { loadEnginePref, saveEnginePref } from './lib/engine.js';
 import { GROQ_MODELS, loadGroqModelPref, saveGroqModelPref } from './lib/model.js';
@@ -674,6 +675,29 @@ function resendFailed() {
   attachments.value = f.atts;
   void send();
 }
+// 返信待ちの表示 (一覧のカードと会話画面で共通)。経過時間は30秒ごとに
+// 更新する。失敗は、この画面で送信に失敗した会話 (会話ID or 新規) の印。
+const nowMs = ref(Date.now());
+let nowTimer = null;
+function waitChip(r) {
+  return waitStatus({
+    status: r.status,
+    since: r.last_activity_at || r.created_at,
+    now: nowMs.value,
+    failed: !!failedSends.value[r.id],
+  });
+}
+const threadWaitChip = computed(() => {
+  if (!currentId.value || !currentStatus.value) return null;
+  const outs = messages.value.filter((m) => m.direction === 'out' && m.at);
+  const since = outs.length ? outs[outs.length - 1].at : (currentRequest.value?.last_activity_at || '');
+  return waitStatus({
+    status: currentStatus.value,
+    since,
+    now: nowMs.value,
+    failed: !!failedSends.value[currentId.value],
+  });
+});
 // 返信 (受信側) だけ Markdown として描くための HTML を用意する。
 // 送信文は従来どおりプレーンテキストのまま (html は null) で、
 // 翻訳依頼の送信文は指示を取り除いて原文だけを表示する。
@@ -1216,7 +1240,19 @@ function latestTop() {
 const atLatest = ref(true);
 function updateAtLatest() {
   if (view.value !== 'thread') return;
-  atLatest.value = window.scrollY >= latestTop() - 200;
+  // 最新のメッセージが入力欄の上に見えていれば「最新にいる」。
+  // (従来の scrollY >= latestTop() - 200 は 1 カラムで latestTop() が
+  // ページ全高なため、最下部でも成立せず「最新へ」が消えなかった。)
+  const bubbles = document.querySelectorAll('.messages .bubble');
+  const last = bubbles[bubbles.length - 1];
+  if (last) {
+    const composerEl = document.querySelector('.composer');
+    const limit = composerEl ? composerEl.getBoundingClientRect().top : window.innerHeight;
+    atLatest.value = last.getBoundingClientRect().bottom <= limit + 24;
+    return;
+  }
+  const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+  atLatest.value = window.scrollY >= Math.min(latestTop(), maxScroll) - 200;
 }
 
 async function scrollToLatest() {
@@ -1876,6 +1912,27 @@ function startEditTitle() {
   editingTitle.value = true;
 }
 
+// 一覧の ⋯ メニューから名前を変更する。その会話を開いて、名前の
+// 入力欄を出し、入力欄が見える位置へ移す。
+async function renameFromList(r, event) {
+  const menu = event && event.target && typeof event.target.closest === 'function'
+    ? event.target.closest('details') : null;
+  if (menu) menu.open = false;
+  if (!(view.value === 'thread' && currentId.value === r.id)) {
+    await openThread(r.id);
+  } else {
+    closeDrawer();
+  }
+  if (currentId.value !== r.id) return;
+  startEditTitle();
+  await nextTick();
+  const input = document.querySelector('.thread-actions .title-input');
+  if (input) {
+    if (typeof input.scrollIntoView === 'function') input.scrollIntoView({ block: 'center' });
+    input.focus();
+  }
+}
+
 function cancelEditTitle() {
   editingTitle.value = false;
 }
@@ -1905,13 +1962,6 @@ function askDeleteFromList(r) {
 function askDeleteFromHistory(h) {
   confirmDeleteAllKind.value = '';
   confirmDeleteId.value = h.id;
-}
-
-function askDeleteCurrent() {
-  if (currentId.value) {
-    confirmDeleteAllKind.value = '';
-    confirmDeleteId.value = currentId.value;
-  }
 }
 
 function cancelDelete() {
@@ -2047,6 +2097,7 @@ function onAttachmentError(e) {
 }
 
 onMounted(async () => {
+  nowTimer = setInterval(() => { nowMs.value = Date.now(); }, 30_000);
   window.addEventListener('scroll', updateAtLatest, { passive: true });
   window.addEventListener('touchstart', onTouchStart, { passive: true });
   window.addEventListener('touchend', onTouchEnd, { passive: true });
@@ -2095,6 +2146,8 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  if (nowTimer) clearInterval(nowTimer);
+  nowTimer = null;
   window.removeEventListener('scroll', updateAtLatest);
   window.removeEventListener('touchstart', onTouchStart);
   window.removeEventListener('touchend', onTouchEnd);
@@ -2343,7 +2396,7 @@ onBeforeUnmount(() => {
               <span class="req-main">
                 <span class="req-title">{{ displayTitle(row.r) }}</span>
                 <span class="req-sub">
-                  <span class="status-chip" :class="row.r.status">{{ statusLabel(row.r.status) }}</span>
+                  <span class="status-chip" :class="waitChip(row.r).kind">{{ waitChip(row.r).label }}</span>
                   <span class="engine-chip" :class="row.r.engine">{{ engineLabel(row.r.engine) }}</span>
                   <span>{{ formatDateTime(row.r.created_at) }}</span>
                   <span class="req-meta">往復 {{ row.r.round }}</span>
@@ -2352,9 +2405,15 @@ onBeforeUnmount(() => {
             </button>
             <details v-if="sideStyled" class="row-menu">
               <summary aria-label="この依頼の操作" title="この依頼の操作">⋯</summary>
-              <button class="danger-btn" type="button" @click="askDeleteFromList(row.r)">削除</button>
+              <div class="row-menu-items">
+                <button class="ghost-btn" type="button" @click="renameFromList(row.r, $event)">名前を変更</button>
+                <button class="danger-btn" type="button" @click="askDeleteFromList(row.r)">削除</button>
+              </div>
             </details>
-            <button v-else class="danger-btn" type="button" @click="askDeleteFromList(row.r)">削除</button>
+            <template v-else>
+              <button class="ghost-btn" type="button" @click="renameFromList(row.r, $event)">名前を変更</button>
+              <button class="danger-btn" type="button" @click="askDeleteFromList(row.r)">削除</button>
+            </template>
           </template>
         </li>
         </template>
@@ -2366,8 +2425,9 @@ onBeforeUnmount(() => {
       <div class="thread-head">
         <span class="thread-title">{{ currentId ? title : '新しい依頼' }}</span>
         <span v-if="currentId" class="engine-chip" :class="currentEngine">{{ engineLabel(currentEngine) }}</span>
+        <span v-if="threadWaitChip" class="status-chip thread-status" :class="threadWaitChip.kind">{{ threadWaitChip.label }}</span>
       </div>
-      <div v-if="currentId" class="thread-actions">
+      <div v-if="currentId && (editingTitle || confirmDeleteId === currentId)" class="thread-actions">
         <template v-if="editingTitle">
           <input
             v-model="titleDraft"
@@ -2389,10 +2449,6 @@ onBeforeUnmount(() => {
             <button class="ghost-btn" type="button" :disabled="deletingId === currentId" @click="cancelDelete">キャンセル</button>
           </div>
         </div>
-        <template v-else>
-          <button class="ghost-btn" type="button" @click="startEditTitle">名前を変更</button>
-          <button class="danger-btn" type="button" @click="askDeleteCurrent()">削除</button>
-        </template>
       </div>
       <p v-if="threadError" class="error">{{ threadError }}</p>
       <div v-if="currentFailedSend" class="send-failed" role="alert">
