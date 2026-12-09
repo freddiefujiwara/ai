@@ -1646,3 +1646,18 @@ button.ghost.active {
 @media (prefers-reduced-motion: reduce) {
   .refresh-icon.spinning { animation: none; }
 }
+
+/* PC幅の「Enterで送信」切り替え。色は既存のまま。 */
+.enter-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-right: auto;
+  color: var(--muted);
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.enter-toggle input {
+  accent-color: var(--primary);
+}

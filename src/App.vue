@@ -245,13 +245,24 @@ const effectiveTranslateSource = computed(() =>
 const messages = ref([]);
 const draft = ref('');
 
-// Enter で送信 / Shift+Enter で改行 (デスクトップ幅)。日本語変換中の
-// Enter は確定なので送信しない。スマホ幅の Enter は改行のまま。
+// PC幅の Enter の動作は端末の好み (localStorage)。既定は「Enterで送信」
+// (Shift+Enter は改行)。「Enterで送信」をオフにすると Enter は改行、
+// Ctrl/⌘+Enter で送信。日本語変換中の Enter は確定なので、どちらの
+// 設定でも送信しない。スマホ幅の Enter は常に改行。
 // Ctrl/⌘+Enter はどの幅でも送信。
+const ENTER_SEND_KEY = 'ai:enter-send:v1';
+function loadEnterSends() {
+  try { return localStorage.getItem(ENTER_SEND_KEY) !== 'off'; } catch { return true; }
+}
+const enterSends = ref(loadEnterSends());
+function setEnterSends(on) {
+  enterSends.value = on;
+  try { localStorage.setItem(ENTER_SEND_KEY, on ? 'on' : 'off'); } catch { /* 保存できなくても切り替え自体は使える */ }
+}
 function onComposerKeydown(e) {
   if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
   const modified = e.metaKey || e.ctrlKey;
-  if (modified || (isWide.value && !e.shiftKey && !e.altKey)) {
+  if (modified || (isWide.value && enterSends.value && !e.shiftKey && !e.altKey)) {
     e.preventDefault();
     send();
   }
@@ -2171,6 +2182,10 @@ onBeforeUnmount(() => {
       <form class="composer" @submit.prevent="send">
         <textarea v-model="draft" rows="3" :placeholder="composerPlaceholder" :disabled="sending || threadLoading" @keydown="onComposerKeydown"></textarea>
         <div class="composer-actions">
+          <label v-if="isWide" class="enter-toggle" title="オンのとき Enter で送信、Shift+Enter で改行。オフにすると Enter で改行、Ctrl/⌘+Enter で送信。">
+            <input type="checkbox" :checked="enterSends" @change="setEnterSends($event.target.checked)" />
+            <span>Enterで送信</span>
+          </label>
           <span v-if="draftLength > 0" class="draft-count" :class="{ over: draftTooLong }" role="status">{{ draftLength.toLocaleString('ja-JP') }} / {{ draftLimit.toLocaleString('ja-JP') }}<template v-if="draftTooLong">(超過。分けて送ってください)</template></span>
           <button class="primary-btn" type="submit" :disabled="sending || threadLoading || !draft.trim() || draftTooLong">{{ sending ? '送信中…' : '送信' }}</button>
         </div>
