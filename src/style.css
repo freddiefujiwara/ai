@@ -1441,3 +1441,68 @@ button.ghost.active {
   box-shadow: var(--shadow-sm);
   cursor: pointer;
 }
+
+/* ---- サイドバーの開閉 (PC幅): アイコンだけの細いレールに縮められる ---- */
+.requests-layout.two-pane:has(.req-sidebar.collapsed) {
+  grid-template-columns: 56px minmax(0, 1fr);
+  gap: 16px;
+}
+
+.side-rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.rail-btn,
+.rail-item {
+  position: relative;
+  width: 40px;
+  height: 40px;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font: inherit;
+  font-weight: 700;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  cursor: pointer;
+  padding: 0;
+}
+
+.rail-new {
+  color: #fff;
+  background: var(--primary);
+  border-color: var(--primary);
+}
+
+.rail-item.current {
+  border-color: var(--primary);
+}
+
+.rail-dot {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  width: 8px;
+  height: 8px;
+}
+
+.side-toggle {
+  width: 32px;
+  height: 32px;
+}
+
+/* 狭い画面の一覧の行: 「往復 n」が削除ボタンに隠れないよう折り返す。 */
+.req-sub {
+  flex-wrap: wrap;
+  row-gap: 4px;
+}
+
+.req-sub > span {
+  white-space: nowrap;
+}

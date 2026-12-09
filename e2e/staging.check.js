@@ -1157,6 +1157,11 @@ test("ai staging header tabs switch screens, drive the URL and fit at phone widt
     // new-request screen, so there is no 「‹ 一覧」 button.
     await expect(page.locator(".req-sidebar")).toBeVisible();
     await expect(page.getByRole("button", { name: "‹ 一覧" })).toHaveCount(0);
+    // The sidebar shrinks to an icon rail and expands again.
+    await page.getByRole("button", { name: "一覧を閉じる" }).click();
+    await expect(page.locator(".side-rail")).toBeVisible();
+    await page.getByRole("button", { name: "一覧を開く" }).click();
+    await expect(page.locator(".req-sidebar .request-item").first()).toBeVisible();
   } else {
     // 「‹ 一覧」 on the new-request screen returns to the list.
     await page.getByRole("button", { name: "‹ 一覧" }).click();
