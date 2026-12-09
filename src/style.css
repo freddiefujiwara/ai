@@ -633,14 +633,16 @@ button.ghost.active {
   white-space: nowrap;
 }
 
+/* 返信あり = 自分が動く番なので目立つオレンジ系。送信済み・返信待ちは
+   相手待ちなのでグレー。 */
 .status-chip.pending {
-  background: var(--surface-elevated);
-  color: var(--link-active);
+  background: var(--track);
+  color: var(--muted);
 }
 
 .status-chip.replied {
-  background: var(--track);
-  color: var(--muted);
+  background: var(--surface-elevated);
+  color: var(--link-active);
 }
 
 .status-chip.timeout {
