@@ -2,7 +2,7 @@
 import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
 import { GOOGLE_CLIENT_ID, API_URL } from './config.js';
 import { loadSession, saveSession, clearSession } from './lib/session.js';
-import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, rename, deleteRequest } from './lib/api.js';
+import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, rename, deleteRequest, uploadImage } from './lib/api.js';
 import { createGroqDirectClient } from './lib/groq-direct.js';
 import { normalizeRequests, mergeMessages, threadTitle, statusLabel, shouldPoll, formatDateTime, displayTitle, normalizeEngine, engineLabel } from './lib/chat.js';
 import { loadEnginePref, saveEnginePref } from './lib/engine.js';
@@ -12,6 +12,7 @@ import { loadSeen, saveSeen, seedSeen, markSeen, pruneSeen, unreadIds } from './
 import { renderMarkdown } from './lib/markdown.js';
 import { buildReloadUrl, detectNewVersion } from './lib/versionCheck.js';
 import { saveDrafts, takeDrafts, clearDrafts } from './lib/draft.js';
+import { isAttachableImage, shrinkImage, ATTACH_MAX_COUNT, ATTACH_MAX_BYTES } from './lib/attachImage.js';
 import {
   TRANSLATE_LANGS, TRANSLATE_SOURCE_AUTO, detectLang, translateLangLabel,
   buildTranslateRequest, extractOriginalText, isTranslateRequest,
@@ -249,16 +250,110 @@ const draft = ref('');
 // キーは会話ID、新しい依頼の画面は NEW_DRAFT_KEY。
 const NEW_DRAFT_KEY = '__new__';
 const draftStore = new Map();
+// 添付画像も下書きと同じく会話ごとに保持する (Slack と同じ)。
+// ただしリロード後は復元しない (stashDrafts には乗せない)。
+// 各項目は { key, name, thumb, fileId, url, uploading, error }。
+const attachmentStore = new Map();
+const attachments = ref([]);
+let attachmentSeq = 0;
 watch(() => currentId.value, (now, prev) => {
   const from = prev || NEW_DRAFT_KEY;
   if (draft.value) draftStore.set(from, draft.value);
   else draftStore.delete(from);
+  if (attachments.value.length) attachmentStore.set(from, attachments.value);
+  else attachmentStore.delete(from);
   draft.value = draftStore.get(now || NEW_DRAFT_KEY) || '';
+  attachments.value = attachmentStore.get(now || NEW_DRAFT_KEY) || [];
 }, { flush: 'sync' });
 const currentDraftKey = () => currentId.value || NEW_DRAFT_KEY;
 function clearDraftFor(key) {
-  if (key === currentDraftKey()) draft.value = '';
-  else draftStore.delete(key);
+  if (key === currentDraftKey()) {
+    draft.value = '';
+    attachments.value = [];
+  } else {
+    draftStore.delete(key);
+    attachmentStore.delete(key);
+  }
+}
+// Groq は画像を扱えない (サーバーも弾く) ので添付は Muse / Instinct だけ。
+const canAttach = computed(() => effectiveEngine.value !== 'groq');
+const attachmentsUploading = computed(() => attachments.value.some((a) => a.uploading));
+const attachError = ref('');
+const attachInputEl = ref(null);
+
+async function addAttachmentFiles(files) {
+  if (!session.value) return;
+  attachError.value = '';
+  for (const file of files) {
+    if (attachments.value.length >= ATTACH_MAX_COUNT) {
+      attachError.value = `画像は${ATTACH_MAX_COUNT}枚までです`;
+      break;
+    }
+    if (!isAttachableImage(file)) {
+      attachError.value = '添付できるのは PNG / JPEG / WebP / GIF です';
+      continue;
+    }
+    if (file.size > ATTACH_MAX_BYTES && String(file.type).toLowerCase() === 'image/gif') {
+      attachError.value = '10MB を超える画像は添付できません';
+      continue;
+    }
+    const item = {
+      key: ++attachmentSeq,
+      name: String(file.name || 'image'),
+      thumb: '', fileId: '', url: '', uploading: true, error: '',
+    };
+    attachments.value = [...attachments.value, item];
+    try {
+      const shrunk = await shrinkImage(file);
+      item.thumb = `data:${shrunk.contentType};base64,${shrunk.dataBase64}`;
+      attachments.value = [...attachments.value];
+      const data = await uploadImage(session.value.token, shrunk);
+      item.fileId = data.attachment.fileId;
+      item.url = data.attachment.url;
+      item.name = data.attachment.name || item.name;
+      item.uploading = false;
+    } catch (e) {
+      if (handleAuthFailure(e)) {
+        attachments.value = attachments.value.filter((a) => a.key !== item.key);
+        return;
+      }
+      item.uploading = false;
+      item.error = String((e && e.message) || 'upload_failed');
+    }
+    attachments.value = [...attachments.value];
+  }
+}
+
+function removeAttachment(item) {
+  attachments.value = attachments.value.filter((a) => a.key !== item.key);
+  attachError.value = '';
+}
+
+function onAttachButtonClick() {
+  if (attachInputEl.value) attachInputEl.value.click();
+}
+
+function onAttachInputChange(e) {
+  const files = Array.from((e.target && e.target.files) || []);
+  if (e.target) e.target.value = '';
+  if (files.length) void addAttachmentFiles(files);
+}
+
+function onComposerPaste(e) {
+  if (!canAttach.value) return;
+  const files = Array.from((e.clipboardData && e.clipboardData.files) || [])
+    .filter((f) => String(f.type || '').startsWith('image/'));
+  if (!files.length) return;
+  e.preventDefault();
+  void addAttachmentFiles(files);
+}
+
+function onComposerDrop(e) {
+  if (!canAttach.value) return;
+  const files = Array.from((e.dataTransfer && e.dataTransfer.files) || [])
+    .filter((f) => String(f.type || '').startsWith('image/'));
+  if (!files.length) return;
+  void addAttachmentFiles(files);
 }
 
 // PC幅の Enter の動作は端末の好み (localStorage)。既定は「Enterで送信」
@@ -1499,10 +1594,10 @@ function nextRound() {
 // 送信文と回答文を、その場の表示用に手元へ足す (楽観表示)。
 // サーバー側の内容との揃え直しは refreshThread({replace:true})
 // が担う。
-function appendLocalOut(text, round) {
-  messages.value = mergeMessages(messages.value, [
-    { round, direction: 'out', text, at: new Date().toISOString() },
-  ]);
+function appendLocalOut(text, round, attachments) {
+  const msg = { round, direction: 'out', text, at: new Date().toISOString() };
+  if (attachments && attachments.length) msg.attachments = attachments;
+  messages.value = mergeMessages(messages.value, [msg]);
 }
 
 function appendLocalExchange(text, answerText, round) {
@@ -1564,12 +1659,17 @@ async function tryDirectChat(text) {
 
 async function send() {
   const text = draft.value.trim();
-  if (!text || sending.value || !session.value) return;
+  if (!text || sending.value || !session.value || attachmentsUploading.value) return;
   if (text.length > draftLimit.value) {
     threadError.value = `${draftLimit.value.toLocaleString('ja-JP')}字を超えています。分けて送ってください。`;
     return;
   }
   const sendKey = currentDraftKey();
+  const outAtts = canAttach.value
+    ? attachments.value
+      .filter((a) => a.fileId && !a.error)
+      .map((a) => ({ name: a.name, url: a.url, fileId: a.fileId }))
+    : [];
   sending.value = true;
   threadError.value = '';
   try {
@@ -1581,10 +1681,9 @@ async function send() {
       return;
     }
     if (!currentId.value) {
-      const data = await ask(
-        session.value.token, text, newEngine.value,
-        newEngine.value === 'groq' ? { model: groqModel.value } : undefined,
-      );
+      const askOpts = newEngine.value === 'groq' ? { model: groqModel.value } : {};
+      if (outAtts.length) askOpts.attachments = outAtts.map((a) => ({ fileId: a.fileId }));
+      const data = await ask(session.value.token, text, newEngine.value, askOpts);
       currentId.value = data.id;
       currentStatus.value = data.status;
       currentEngine.value = normalizeEngine(data.engine || newEngine.value);
@@ -1602,10 +1701,9 @@ async function send() {
         return;
       }
     } else {
-      const data = await answer(
-        session.value.token, currentId.value, text,
-        currentEngine.value === 'groq' ? { model: groqModel.value } : undefined,
-      );
+      const answerOpts = currentEngine.value === 'groq' ? { model: groqModel.value } : {};
+      if (outAtts.length) answerOpts.attachments = outAtts.map((a) => ({ fileId: a.fileId }));
+      const data = await answer(session.value.token, currentId.value, text, answerOpts);
       if (currentEngine.value === 'groq') saveGroqModelPref(groqModel.value);
       currentStatus.value = data.status;
       clearDraftFor(sendKey);
@@ -1619,7 +1717,7 @@ async function send() {
     // 送信ボタンは answer/ask の応答で解放する。最後の取り直しは
     // 待たず、裏で実行してサーバー側の内容へ揃え直す
     // (refreshThread は内部で失敗を処理するので戻り値は不要)。
-    appendLocalOut(text, sentRound);
+    appendLocalOut(text, sentRound, outAtts);
     void refreshThread({ replace: true });
   } catch (e) {
     if (!handleAuthFailure(e)) {
@@ -2207,15 +2305,47 @@ onBeforeUnmount(() => {
         </select>
       </div>
       <button v-if="!atLatest && displayMessages.length > 0" class="to-latest" type="button" aria-label="最新へ" @click="scrollToLatest">↓ 最新へ</button>
-      <form class="composer" @submit.prevent="send">
-        <textarea v-model="draft" rows="3" :placeholder="composerPlaceholder" :disabled="sending || threadLoading" @keydown="onComposerKeydown"></textarea>
+      <form class="composer" @submit.prevent="send" @dragover.prevent @drop.prevent="onComposerDrop">
+        <div v-if="canAttach && attachments.length" class="attach-preview">
+          <div
+            v-for="a in attachments"
+            :key="a.key"
+            class="attach-thumb"
+            :class="{ uploading: a.uploading, failed: !a.uploading && !!a.error }"
+          >
+            <img v-if="a.thumb" :src="a.thumb" :alt="a.name" />
+            <span v-if="a.uploading" class="attach-status">送信中…</span>
+            <span v-else-if="a.error" class="attach-status">失敗</span>
+            <button type="button" class="attach-remove" :aria-label="a.name + ' の添付を取り消す'" @click="removeAttachment(a)">×</button>
+          </div>
+        </div>
+        <p v-if="attachError" class="error attach-error" role="status">{{ attachError }}</p>
+        <textarea v-model="draft" rows="3" :placeholder="composerPlaceholder" :disabled="sending || threadLoading" @keydown="onComposerKeydown" @paste="onComposerPaste"></textarea>
         <div class="composer-actions">
+          <button
+            v-if="canAttach"
+            type="button"
+            class="ghost-btn attach-btn"
+            aria-label="画像を添付"
+            title="画像を添付 (4枚まで)"
+            :disabled="sending || threadLoading || attachments.length >= ATTACH_MAX_COUNT"
+            @click="onAttachButtonClick"
+          >📎</button>
+          <input
+            ref="attachInputEl"
+            type="file"
+            class="attach-input"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            multiple
+            tabindex="-1"
+            @change="onAttachInputChange"
+          />
           <label v-if="isWide" class="enter-toggle" title="オンのとき Enter で送信、Shift+Enter で改行。オフにすると Enter で改行、Ctrl/⌘+Enter で送信。">
             <input type="checkbox" :checked="enterSends" @change="setEnterSends($event.target.checked)" />
             <span>Enterで送信</span>
           </label>
           <span v-if="draftLength > 0" class="draft-count" :class="{ over: draftTooLong }" role="status">{{ draftLength.toLocaleString('ja-JP') }} / {{ draftLimit.toLocaleString('ja-JP') }}<template v-if="draftTooLong">(超過。分けて送ってください)</template></span>
-          <button class="primary-btn" type="submit" :disabled="sending || threadLoading || !draft.trim() || draftTooLong">{{ sending ? '送信中…' : '送信' }}</button>
+          <button class="primary-btn" type="submit" :disabled="sending || threadLoading || attachmentsUploading || !draft.trim() || draftTooLong">{{ sending ? '送信中…' : '送信' }}</button>
         </div>
       </form>
     </div>

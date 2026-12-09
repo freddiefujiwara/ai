@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { postJson, getJson, exchangeSession, shareLogin, issueShareLink, ask, answer, rename, deleteRequest, listRequests } from '../src/lib/api.js';
+import { postJson, getJson, exchangeSession, shareLogin, issueShareLink, ask, answer, rename, deleteRequest, listRequests, uploadImage } from '../src/lib/api.js';
 
 function okFetcher(data, seen) {
   return vi.fn(async (url, init) => {
@@ -46,6 +46,27 @@ describe('api wrapper', () => {
     expect(JSON.parse(seen[0].init.body)).toEqual({ action: 'exchange_session', idToken: 'id-token' });
     await ask('s', 'hello', undefined, { apiUrl: 'https://example.invalid/exec', fetcher: f });
     expect(JSON.parse(seen[1].init.body)).toEqual({ action: 'ask', sessionToken: 's', prompt: 'hello' });
+  });
+
+  it('uploadImage sends the upload body and ask/answer carry attachments', async () => {
+    const seen = [];
+    const f = okFetcher({ ok: true, attachment: { name: 'a.png', url: 'https://lh3.googleusercontent.com/d/x', fileId: 'x' } }, seen);
+    const opts = { apiUrl: 'https://example.invalid/exec', fetcher: f };
+    await uploadImage('s', { name: 'a.png', contentType: 'image/png', dataBase64: 'QUJD' }, opts);
+    expect(JSON.parse(seen[0].init.body)).toEqual({
+      action: 'upload', sessionToken: 's', name: 'a.png', contentType: 'image/png', dataBase64: 'QUJD',
+    });
+    await ask('s', 'see this', 'instinct', { ...opts, attachments: [{ fileId: 'x' }] });
+    expect(JSON.parse(seen[1].init.body)).toEqual({
+      action: 'ask', sessionToken: 's', prompt: 'see this', engine: 'instinct', attachments: [{ fileId: 'x' }],
+    });
+    await answer('s', 'id1', 'more', { ...opts, attachments: [{ fileId: 'y' }] });
+    expect(JSON.parse(seen[2].init.body)).toEqual({
+      action: 'answer', sessionToken: 's', id: 'id1', text: 'more', attachments: [{ fileId: 'y' }],
+    });
+    // 添付なしのときは従来どおり attachments を送らない。
+    await ask('s', 'plain', undefined, opts);
+    expect(JSON.parse(seen[3].init.body)).toEqual({ action: 'ask', sessionToken: 's', prompt: 'plain' });
   });
 
   it('shareLogin and issueShareLink send the documented bodies', async () => {
