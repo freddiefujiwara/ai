@@ -2421,8 +2421,12 @@ onBeforeUnmount(() => {
           <option v-for="m in GROQ_MODELS" :key="m.value" :value="m.value">{{ m.label }}</option>
         </select>
       </div>
-      <button v-if="!atLatest && displayMessages.length > 0" class="to-latest" type="button" aria-label="最新へ" @click="scrollToLatest">↓ 最新へ</button>
       <form class="composer" @submit.prevent="send" @dragover.prevent @drop.prevent="onComposerDrop">
+        <!-- 最新へ: 画面ではなく composer に基準を取る。iOS でキーボードが
+             開くと fixed の bottom はレイアウトビューポート基準のまま
+             (見た目の中央に浮いて入力欄に重なる) ため、sticky の
+             composer 直上に絶対配置する。 -->
+        <button v-if="!atLatest && displayMessages.length > 0" class="to-latest" type="button" aria-label="最新へ" @click="scrollToLatest">↓ 最新へ</button>
         <div v-if="canAttach && attachments.length" class="attach-preview">
           <div
             v-for="a in attachments"
