@@ -1842,7 +1842,6 @@ onBeforeUnmount(() => {
       <span class="brand-mark">智</span>
       <span class="brand-text">
         <span class="brand-name">AI</span>
-        <span class="brand-sub">AIと話す</span>
       </span>
     </a>
     <span v-if="session" class="session-note">
@@ -1852,7 +1851,9 @@ onBeforeUnmount(() => {
         type="button"
         :disabled="refreshing"
         @click="onManualRefresh"
-      >{{ refreshing ? '更新中…' : '更新' }}</button>
+        :aria-label="refreshing ? '更新中…' : '更新'"
+        :title="refreshing ? '更新中…' : '更新'"
+      ><span class="refresh-icon" :class="{ spinning: refreshing }" aria-hidden="true">⟳</span><span class="sr-only">{{ refreshing ? '更新中…' : '更新' }}</span></button>
       <span class="nav-tabs" role="tablist" aria-label="画面切替">
         <button type="button" role="tab" :aria-selected="activeTab === 'translate'" :class="{ active: activeTab === 'translate' }" @click="goTab('translate')">翻訳</button>
         <button type="button" role="tab" :aria-selected="activeTab === 'requests'" :class="{ active: activeTab === 'requests' }" @click="goTab('requests')">依頼</button>
@@ -2016,11 +2017,11 @@ onBeforeUnmount(() => {
         <template v-else>
       <p v-if="listError" class="error">{{ listError }}</p>
       <div v-if="sideStyled" class="side-head">
-        <button v-if="twoPane" class="rail-btn side-toggle" type="button" aria-label="一覧を閉じる" title="一覧を閉じる" @click="toggleSidebar">«</button>
-        <button v-else class="rail-btn drawer-close" type="button" aria-label="一覧を閉じる" @click="closeDrawer">✕</button>
         <span class="side-title">依頼</span>
         <span v-if="unreadCount > 0" class="unread-pill">未読 {{ unreadCount }}</span>
-        <button class="ghost nav-refresh side-refresh" type="button" :disabled="sidebarRefreshing" @click="onSidebarRefresh">{{ sidebarRefreshing ? '更新中…' : '更新' }}</button>
+        <button class="ghost nav-refresh side-refresh" type="button" :disabled="sidebarRefreshing" :aria-label="sidebarRefreshing ? '更新中…' : '更新'" :title="sidebarRefreshing ? '更新中…' : '更新'" @click="onSidebarRefresh"><span class="refresh-icon" :class="{ spinning: sidebarRefreshing }" aria-hidden="true">⟳</span><span class="sr-only">{{ sidebarRefreshing ? '更新中…' : '更新' }}</span></button>
+        <button v-if="twoPane" class="rail-btn side-toggle" type="button" aria-label="一覧を閉じる" title="一覧を閉じる" @click="toggleSidebar">«</button>
+        <button v-else class="rail-btn drawer-close" type="button" aria-label="一覧を閉じる" @click="closeDrawer">✕</button>
       </div>
       <div class="list-new">
         <button class="primary-btn new-request" type="button" @click="goNewRequest">＋ 新しい依頼</button>

@@ -650,7 +650,7 @@ test("ai staging thread header refresh and reply attachments", async ({ page }) 
   // busy label + disabled while in flight, thread stays on screen.
   await refresh.click();
   await expect(refresh).toBeDisabled();
-  await expect(refresh).toHaveText("更新中…");
+  await expect(refresh).toContainText("更新中…");
   await expect(page.locator(".thread-loading")).toHaveCount(0);
   await expect(page.getByText("返信です")).toBeVisible();
   releaseSecond();
@@ -755,7 +755,7 @@ test("ai staging header refresh matches reader layout and background behavior", 
   ];
   await refresh.click();
   await expect(refresh).toBeDisabled();
-  await expect(refresh).toHaveText("更新中…");
+  await expect(refresh).toContainText("更新中…");
   // The conversation stays on screen (no blocking loading row).
   await expect(page.locator(".thread-head")).toBeVisible();
   releaseRefresh();
