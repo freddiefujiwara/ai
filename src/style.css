@@ -1792,6 +1792,32 @@ button.ghost.active {
   margin: 0;
 }
 
+.date-sep {
+  display: flex;
+  justify-content: center;
+  margin: 14px 0 4px;
+}
+
+.date-sep > span {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--muted);
+  background: var(--track);
+  border-radius: 999px;
+  padding: 2px 12px;
+}
+
+.bubble .copy-btn {
+  display: block;
+  margin: 6px 0 0 auto;
+  padding: 2px 10px;
+  font: inherit;
+  font-size: 0.78rem;
+  color: var(--muted);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  cursor: pointer;
 .send-failed {
   display: flex;
   align-items: center;

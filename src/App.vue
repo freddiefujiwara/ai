@@ -2,8 +2,9 @@
 import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
 import { GOOGLE_CLIENT_ID, API_URL } from './config.js';
 import { loadSession, saveSession, clearSession } from './lib/session.js';
-import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, rename, markRead, deleteRequest, uploadImage, uploadVideo } from './lib/api.js';
+import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, searchRequests, rename, markRead, deleteRequest, uploadImage, uploadVideo } from './lib/api.js';
 import { createGroqDirectClient } from './lib/groq-direct.js';
+import { withDateSeparators } from './lib/dateSep.js';
 import { tabTitle } from './lib/tabTitle.js';
 import { sendErrorReason } from './lib/sendError.js';
 import { waitStatus } from './lib/waitStatus.js';
@@ -148,6 +149,10 @@ function toggleSidebar() {
 function railInitial(r) {
   return Array.from(displayTitle(r).trim())[0] || '・';
 }
+// 本文検索 (サーバー側) でヒットした会話ID。題名・先頭行の端末内の絞り込みに足す。
+const bodyHitIds = ref(new Set());
+let bodySearchSeq = 0;
+let bodySearchTimer = null;
 const listQuery = ref(''); // サイドバー/一覧の絞り込み (端末内のみ)
 
 const listLoading = ref(false);
@@ -707,12 +712,44 @@ const threadWaitChip = computed(() => {
 // 送信文は従来どおりプレーンテキストのまま (html は null) で、
 // 翻訳依頼の送信文は指示を取り除いて原文だけを表示する。
 const displayMessages = computed(() =>
-  messages.value.map((m) => ({
+  withDateSeparators(messages.value.map((m) => ({
     ...m,
     text: m.direction === 'out' ? extractOriginalText(m.text) : m.text,
     html: m.direction === 'in' ? renderMarkdown(m.text) : null,
-  })),
+  }))),
 );
+
+// 返信の本文をコピーする。コピーできたら、そのボタンを少しの間
+// 「コピーしました」にする。clipboard が使えない環境では選択コピーに頼る。
+const copiedIndex = ref(-1);
+let copiedTimer = null;
+async function copyReply(m, i) {
+  const text = String(m.text || '');
+  let ok = false;
+  try {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    }
+  } catch {
+    ok = false;
+  }
+  if (!ok) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { ok = document.execCommand('copy'); } catch { ok = false; }
+    document.body.removeChild(ta);
+  }
+  if (!ok) return;
+  copiedIndex.value = i;
+  if (copiedTimer) clearTimeout(copiedTimer);
+  copiedTimer = setTimeout(() => { copiedIndex.value = -1; }, 1500);
+}
 
 function adoptSession(data, role) {
   const s = { token: data.sessionToken, role: role || data.role || 'owner', expiresAt: data.expiresAt || null };
@@ -1065,7 +1102,26 @@ function quoteReply(m) {
 const filteredRequests = computed(() => {
   const q = listQuery.value.trim().toLowerCase();
   if (!q) return requests.value;
-  return requests.value.filter((r) => `${displayTitle(r)} ${r.preview || ''}`.toLowerCase().includes(q));
+  return requests.value.filter((r) => bodyHitIds.value.has(r.id) || `${displayTitle(r)} ${r.preview || ''}`.toLowerCase().includes(q));
+});
+watch(listQuery, (value) => {
+  const q = value.trim();
+  const seq = ++bodySearchSeq;
+  if (bodySearchTimer) clearTimeout(bodySearchTimer);
+  if (!q || !session.value) {
+    bodyHitIds.value = new Set();
+    return;
+  }
+  bodySearchTimer = setTimeout(async () => {
+    try {
+      const data = await searchRequests(session.value.token, q);
+      if (seq !== bodySearchSeq || !data || !Array.isArray(data.requests)) return;
+      bodyHitIds.value = new Set(data.requests.map((r) => r.id));
+    } catch (e) {
+      // 検索が使えない (ai-gas 未対応・通信失敗) ときは端末内の絞り込みだけにする
+      if (seq === bodySearchSeq) bodyHitIds.value = new Set();
+    }
+  }, 400);
 });
 // 日付グループの折りたたみ (ラベルを押して開閉。検索中は全部開く)。
 const collapsedGroups = ref(new Set());
@@ -2185,6 +2241,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  if (copiedTimer) clearTimeout(copiedTimer);
   document.title = baseDocTitle;
   if (nowTimer) clearInterval(nowTimer);
   nowTimer = null;
@@ -2497,10 +2554,13 @@ onBeforeUnmount(() => {
       </div>
       <p v-if="threadLoading" class="meta thread-loading"><span class="spinner"></span>読み込んでいます…</p>
       <div v-else class="messages">
-        <div v-for="(m, i) in displayMessages" :key="i" class="bubble" :class="m.direction">
+        <template v-for="(m, i) in displayMessages" :key="i">
+        <div v-if="m.sep" class="date-sep" role="separator"><span>{{ m.sep }}</span></div>
+        <div class="bubble" :class="m.direction">
           <div v-if="m.html !== null" class="md-body" v-html="m.html"></div>
           <template v-else>{{ m.text }}</template><span class="bubble-meta">{{ formatDateTime(m.at) }}</span>
           <button v-if="m.direction === 'in'" class="bubble-quote" type="button" @click="quoteReply(m)">引用して返信</button>
+          <button v-if="m.direction === 'in'" class="copy-btn" type="button" :aria-label="'この返信をコピー'" @click="copyReply(m, i)">{{ copiedIndex === i ? 'コピーしました' : 'コピー' }}</button>
           <span v-if="m.attachments && m.attachments.length" class="bubble-attachments">
             <template v-for="(a, j) in m.attachments" :key="j">
               <iframe
@@ -2527,6 +2587,7 @@ onBeforeUnmount(() => {
             </template>
           </span>
         </div>
+        </template>
       </div>
       <p v-if="isPending && !threadLoading" class="pending-note"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>返信を待っています（目安1〜2分、最大10分）</p>
       <p v-if="currentStatus === 'timeout' && !threadLoading" class="error">返信がまだ届いていません。届き次第、ここに表示されます。</p>
