@@ -1840,3 +1840,9 @@ button.ghost.active {
 .send-retry {
   padding: 8px 18px;
 }
+
+.enter-hint {
+  color: var(--muted);
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
