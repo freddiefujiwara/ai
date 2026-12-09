@@ -124,3 +124,21 @@ describe('threadTitle / labels / polling', () => {
     expect(formatDateTime('2026-11-25T05:47:00.000Z')).toMatch(/2026\/11\/25/);
   });
 });
+
+describe('mergeMessages duplicates and ordering', () => {
+  it('treats a local optimistic message and the server copy (different at) as one', () => {
+    const local = [{ round: 2, direction: 'out', text: '同じ文', at: '2026-12-10T07:00:00.123Z' }];
+    const server = [{ round: 2, direction: 'out', text: '同じ文', at: '2026-12-10T07:00:01.456Z' }];
+    const merged = mergeMessages(local, server);
+    expect(merged).toHaveLength(1);
+    expect(merged[0].at).toBe('2026-12-10T07:00:01.456Z');
+  });
+
+  it('keeps different texts in the same round and orders by time in milliseconds', () => {
+    const merged = mergeMessages([], [
+      { round: 1, direction: 'in', text: 'b', at: '2026-12-10T07:00:00.900Z' },
+      { round: 1, direction: 'in', text: 'a', at: '2026-12-10T07:00:00.100Z' },
+    ]);
+    expect(merged.map((m) => m.text)).toEqual(['a', 'b']);
+  });
+});

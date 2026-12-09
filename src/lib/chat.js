@@ -55,8 +55,17 @@ export function normalizeRequests(requests) {
 
 // メッセージの同一性は (round, direction, at) で見る。ポーリングで
 // 取り直した一覧と手元の楽観表示を重ねても二重にならないようにする。
+// 手元の楽観表示 (端末の時刻) とサーバーの記録 (サーバーの時刻) は
+// at が数ミリ秒〜数秒ずれるため、同じ回・同じ向き・同じ本文なら
+// 同じ発言として1つにまとめる (後から来た=サーバー側を残す)。
 function messageKey(m) {
-  return `${m.round}|${m.direction}|${m.at}`;
+  return `${Number(m.round || 1)}|${m.direction === 'in' ? 'in' : 'out'}|${m.text}`;
+}
+
+// 並べ替え用の時刻 (ミリ秒)。解釈できない値は 0。
+function atMs(at) {
+  const t = Date.parse(at || '');
+  return Number.isNaN(t) ? 0 : t;
 }
 
 // 返信の添付 (muse-gas の result が付ける attachments) は
@@ -95,7 +104,8 @@ export function mergeMessages(existing, incoming) {
   return [...byKey.values()].sort((a, b) => {
     if (a.round !== b.round) return a.round - b.round;
     if (a.direction !== b.direction) return a.direction === 'out' ? -1 : 1;
-    return String(a.at).localeCompare(String(b.at));
+    const d = atMs(a.at) - atMs(b.at);
+    return d !== 0 ? d : String(a.at).localeCompare(String(b.at));
   });
 }
 
