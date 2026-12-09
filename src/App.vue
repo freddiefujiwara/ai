@@ -4,6 +4,7 @@ import { GOOGLE_CLIENT_ID, API_URL } from './config.js';
 import { loadSession, saveSession, clearSession } from './lib/session.js';
 import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, rename, deleteRequest, uploadImage, uploadVideo } from './lib/api.js';
 import { createGroqDirectClient } from './lib/groq-direct.js';
+import { tabTitle } from './lib/tabTitle.js';
 import { normalizeRequests, mergeMessages, threadTitle, statusLabel, shouldPoll, formatDateTime, displayTitle, normalizeEngine, engineLabel } from './lib/chat.js';
 import { loadEnginePref, saveEnginePref } from './lib/engine.js';
 import { GROQ_MODELS, loadGroqModelPref, saveGroqModelPref } from './lib/model.js';
@@ -504,6 +505,9 @@ let listHiddenAt = 0;
 const seenMap = ref(null);
 const unreadIdSet = computed(() => new Set(unreadIds(requests.value, seenMap.value || {})));
 const unreadCount = computed(() => unreadIdSet.value.size);
+// 未読の返信があるあいだ、タブ名を「(n) AI｜…」にする (通知は出さない)。
+const baseDocTitle = document.title;
+watch(unreadCount, (n) => { document.title = tabTitle(baseDocTitle, n); }, { immediate: true });
 // 起動時のURLに会話IDがあり、まだログインしていない場合に保持し、
 // ログイン完了後にその会話を開くための置き場。URLの画面・選択
 // 状態も同じく保持し、ログイン完了後に反映する。
@@ -2077,6 +2081,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  document.title = baseDocTitle;
   window.removeEventListener('scroll', updateAtLatest);
   window.removeEventListener('touchstart', onTouchStart);
   window.removeEventListener('touchend', onTouchEnd);
