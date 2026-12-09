@@ -2,8 +2,9 @@
 import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
 import { GOOGLE_CLIENT_ID, API_URL } from './config.js';
 import { loadSession, saveSession, clearSession } from './lib/session.js';
-import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, searchRequests, rename, deleteRequest, uploadImage, uploadVideo } from './lib/api.js';
+import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, searchRequests, rename, markRead, deleteRequest, uploadImage, uploadVideo } from './lib/api.js';
 import { createGroqDirectClient } from './lib/groq-direct.js';
+import { tabTitle } from './lib/tabTitle.js';
 import { sendErrorReason } from './lib/sendError.js';
 import { waitStatus } from './lib/waitStatus.js';
 import { normalizeRequests, mergeMessages, threadTitle, statusLabel, shouldPoll, formatDateTime, displayTitle, normalizeEngine, engineLabel } from './lib/chat.js';
@@ -489,6 +490,7 @@ const savingTitle = ref(false);
 let pollTimer = null;
 // 詳細の取得 (result) が応答待ちの間は、ポーリングから次の取得を
 // 重ねて呼ばない。応答が遅いと取得が積み重なって遅くなるため。
+const readReported = new Set();
 let threadFetchesInFlight = 0;
 let pollIntervalMs = 0;
 // 会話のポーリング間隔: 返信待ち (pending) は5秒、タイムアウト後は
@@ -510,6 +512,9 @@ let listHiddenAt = 0;
 const seenMap = ref(null);
 const unreadIdSet = computed(() => new Set(unreadIds(requests.value, seenMap.value || {})));
 const unreadCount = computed(() => unreadIdSet.value.size);
+// 未読の返信があるあいだ、タブ名を「(n) AI｜…」にする (通知は出さない)。
+const baseDocTitle = document.title;
+watch(unreadCount, (n) => { document.title = tabTitle(baseDocTitle, n); }, { immediate: true });
 // 起動時のURLに会話IDがあり、まだログインしていない場合に保持し、
 // ログイン完了後にその会話を開くための置き場。URLの画面・選択
 // 状態も同じく保持し、ログイン完了後に反映する。
@@ -1412,6 +1417,15 @@ async function refreshThread({ replace = false, fast = false } = {}) {
     if (data.status === 'replied') {
       seenMap.value = markSeen(seenMap.value || {}, currentId.value, data.round);
       saveSeen(seenMap.value);
+      // サーバーにも既読を伝える (RSS は未読の Instinct の返信だけ出す)。
+      // 返信の回ごとに1回だけ。失敗しても画面には影響させない。
+      if (currentEngine.value === 'instinct') {
+        const key = targetId + ':' + data.round;
+        if (!readReported.has(key)) {
+          readReported.add(key);
+          markRead(session.value.token, targetId).catch(() => { readReported.delete(key); });
+        }
+      }
     }
     cacheThread(targetId, {
       messages: messages.value, status: data.status, title: currentTitle.value, engine: currentEngine.value,
@@ -2169,6 +2183,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  document.title = baseDocTitle;
   if (nowTimer) clearInterval(nowTimer);
   nowTimer = null;
   window.removeEventListener('scroll', updateAtLatest);

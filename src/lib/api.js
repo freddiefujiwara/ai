@@ -168,6 +168,12 @@ export function rename(sessionToken, id, title, opts) {
   return postJson({ action: 'rename', sessionToken, id, title }, opts);
 }
 
+// 会話を開いた (既読にした) ことを記録する。RSS は未読の Instinct の
+// 返信だけを出す。-> { ok, id, read_at }
+export function markRead(sessionToken, id, opts) {
+  return postJson({ action: 'mark_read', sessionToken, id }, opts);
+}
+
 // 会話を削除する (シートからの削除のみ)。-> { ok, id }
 export function deleteRequest(sessionToken, id, opts) {
   return postJson({ action: 'delete', sessionToken, id }, opts);
