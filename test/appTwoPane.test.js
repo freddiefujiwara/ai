@@ -230,3 +230,16 @@ describe('draft length limit', () => {
     expect(el.querySelector('.composer button[type=submit]').disabled).toBe(true);
   });
 });
+
+describe('send shortcut hint', () => {
+  it('shows Shift+Enter when Enter sends, Ctrl/Cmd+Enter when it is off, on PC width only', async () => {
+    await mountWide('/ai/new');
+    await flush();
+    expect(el.querySelector('.composer .enter-hint').textContent).toBe('Shift+Enterで改行');
+    const toggle = el.querySelector('.composer .enter-toggle input');
+    toggle.checked = false;
+    toggle.dispatchEvent(new Event('change'));
+    await flush();
+    expect(el.querySelector('.composer .enter-hint').textContent).toBe('Ctrl/⌘+Enterで送信');
+  });
+});
