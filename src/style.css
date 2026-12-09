@@ -1818,6 +1818,8 @@ button.ghost.active {
   border: 1px solid var(--border);
   border-radius: 999px;
   cursor: pointer;
+}
+
 .send-failed {
   display: flex;
   align-items: center;
