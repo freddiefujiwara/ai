@@ -1203,7 +1203,19 @@ function latestTop() {
 const atLatest = ref(true);
 function updateAtLatest() {
   if (view.value !== 'thread') return;
-  atLatest.value = window.scrollY >= latestTop() - 200;
+  // 最新のメッセージが入力欄の上に見えていれば「最新にいる」。
+  // (従来の scrollY >= latestTop() - 200 は 1 カラムで latestTop() が
+  // ページ全高なため、最下部でも成立せず「最新へ」が消えなかった。)
+  const bubbles = document.querySelectorAll('.messages .bubble');
+  const last = bubbles[bubbles.length - 1];
+  if (last) {
+    const composerEl = document.querySelector('.composer');
+    const limit = composerEl ? composerEl.getBoundingClientRect().top : window.innerHeight;
+    atLatest.value = last.getBoundingClientRect().bottom <= limit + 24;
+    return;
+  }
+  const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+  atLatest.value = window.scrollY >= Math.min(latestTop(), maxScroll) - 200;
 }
 
 async function scrollToLatest() {
