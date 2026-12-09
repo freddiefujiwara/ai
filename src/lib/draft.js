@@ -16,6 +16,16 @@ function asText(value) {
   return typeof value === 'string' ? value : '';
 }
 
+// 会話ごとの下書き ({ 会話ID または '__new__': 文 })。空の文は捨てる。
+function asDraftMap(value) {
+  const out = {};
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return out;
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof v === 'string' && v) out[k] = v;
+  }
+  return out;
+}
+
 // 下書きを退避する。退避する文が何も無ければ、前の退避が残らない
 // ようキー自体を消す (送信完了で入力が空になった場合も、ここを
 // 通れば退避は消える)。saved フラグが復元の条件で、フラグの無い
@@ -24,7 +34,8 @@ export function saveDrafts(drafts, storage = sessionStorage, env) {
   try {
     const translateInput = asText(drafts && drafts.translateInput);
     const draft = asText(drafts && drafts.draft);
-    if (!translateInput && !draft) {
+    const convDrafts = asDraftMap(drafts && drafts.convDrafts);
+    if (!translateInput && !draft && Object.keys(convDrafts).length === 0) {
       storage.removeItem(draftKey(env));
       return;
     }
@@ -34,6 +45,7 @@ export function saveDrafts(drafts, storage = sessionStorage, env) {
         saved: true,
         translateInput,
         draft,
+        convDrafts,
         path: asText(drafts && drafts.path),
       })
     );
@@ -55,6 +67,7 @@ export function takeDrafts(storage = sessionStorage, env) {
     return {
       translateInput: asText(parsed.translateInput),
       draft: asText(parsed.draft),
+      convDrafts: parsed.convDrafts === undefined ? null : asDraftMap(parsed.convDrafts),
       path: asText(parsed.path),
     };
   } catch {

@@ -244,6 +244,22 @@ const effectiveTranslateSource = computed(() =>
     : (detectedLang.value || lastTranslateSource.value));
 const messages = ref([]);
 const draft = ref('');
+// 入力中の文は会話ごとに保持する (Slack と同じ)。draft は今開いている
+// 画面の入力欄で、別の画面へ移るときにここへ退避し、戻ると復元する。
+// キーは会話ID、新しい依頼の画面は NEW_DRAFT_KEY。
+const NEW_DRAFT_KEY = '__new__';
+const draftStore = new Map();
+watch(() => currentId.value, (now, prev) => {
+  const from = prev || NEW_DRAFT_KEY;
+  if (draft.value) draftStore.set(from, draft.value);
+  else draftStore.delete(from);
+  draft.value = draftStore.get(now || NEW_DRAFT_KEY) || '';
+}, { flush: 'sync' });
+const currentDraftKey = () => currentId.value || NEW_DRAFT_KEY;
+function clearDraftFor(key) {
+  if (key === currentDraftKey()) draft.value = '';
+  else draftStore.delete(key);
+}
 
 // PC幅の Enter の動作は端末の好み (localStorage)。既定は「Enterで送信」
 // (Shift+Enter は改行)。「Enterで送信」をオフにすると Enter は改行、
@@ -725,6 +741,8 @@ function handleAuthFailure(e) {
 function signOut() {
   clearSession();
   clearDrafts();
+  draftStore.clear();
+  draft.value = '';
   clearIssuedShareLink();
   invalidateThreadLoad();
   session.value = null;
@@ -958,9 +976,13 @@ function applyAppUpdate() {
 // 直前に呼び、起動時に restoreDrafts で一度だけ戻す。言語・
 // エンジン・モデルは URL にあるため退避の対象にしない。
 function stashDrafts() {
+  const convDrafts = Object.fromEntries(draftStore);
+  if (draft.value) convDrafts[currentDraftKey()] = draft.value;
+  else delete convDrafts[currentDraftKey()];
   saveDrafts({
     translateInput: translateInput.value,
     draft: draft.value,
+    convDrafts,
     path: window.location.pathname,
   });
 }
@@ -971,9 +993,14 @@ function stashDrafts() {
 function restoreDrafts() {
   const saved = takeDrafts();
   if (!saved) return;
-  if (saved.path && saved.path !== window.location.pathname) return;
-  if (saved.translateInput) translateInput.value = saved.translateInput;
-  if (saved.draft) draft.value = saved.draft;
+  const samePath = !saved.path || saved.path === window.location.pathname;
+  if (samePath && saved.translateInput) translateInput.value = saved.translateInput;
+  if (saved.convDrafts) {
+    for (const [k, v] of Object.entries(saved.convDrafts)) draftStore.set(k, v);
+    // 起動直後は会話が未選択なので、新しい依頼の下書きだけ入力欄へ。
+    // 会話の下書きは、その会話を開いたときに watch が戻す。
+    draft.value = draftStore.get(NEW_DRAFT_KEY) || '';
+  } else if (samePath && saved.draft) draft.value = saved.draft;
 }
 
 // 通常の再読み込みでも下書きが戻るよう、ページを離れる直前に
@@ -1542,6 +1569,7 @@ async function send() {
     threadError.value = `${draftLimit.value.toLocaleString('ja-JP')}字を超えています。分けて送ってください。`;
     return;
   }
+  const sendKey = currentDraftKey();
   sending.value = true;
   threadError.value = '';
   try {
@@ -1549,7 +1577,7 @@ async function send() {
     let sentRound = 1;
     // Groq の会話は、まずブラウザから直接呼ぶ経路を試す。
     if (engine === 'groq' && await tryDirectChat(text)) {
-      draft.value = '';
+      clearDraftFor(sendKey);
       return;
     }
     if (!currentId.value) {
@@ -1564,7 +1592,7 @@ async function send() {
       if (newEngine.value === 'groq') saveGroqModelPref(groqModel.value);
       // 新しい会話はIDが発行された時点で、その会話のURLにする。
       syncUrl(true);
-      draft.value = '';
+      clearDraftFor(sendKey);
       sentRound = Number(data.round) || 1;
       // ask の応答に回答文が含まれていれば、result を取り直さず
       // その場で表示する (Groq の新しいバックエンド)。
@@ -1580,7 +1608,7 @@ async function send() {
       );
       if (currentEngine.value === 'groq') saveGroqModelPref(groqModel.value);
       currentStatus.value = data.status;
-      draft.value = '';
+      clearDraftFor(sendKey);
       if (typeof data.answer === 'string' && data.answer) {
         appendLocalExchange(text, data.answer, Number(data.round) || nextRound());
         currentStatus.value = 'replied';
