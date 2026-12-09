@@ -132,3 +132,40 @@ describe('collapsible sidebar', () => {
     expect(localStorage.getItem('ai:sidebar:v1')).toBe('open');
   });
 });
+
+describe('draft length limit', () => {
+  const setDraft = async (ta, text) => { ta.value = text; ta.dispatchEvent(new Event('input')); await flush(); };
+
+  it('shows n / limit and disables send over the limit (instinct 20000)', async () => {
+    result.mockImplementation(async () => ({
+      ok: true, id: 'c1', status: 'replied', round: 1, title: '', engine: 'instinct',
+      messages: [{ round: 1, direction: 'out', text: '依頼です', at: '2026-11-25T01:00:00.000Z' }],
+    }));
+    listRequests.mockImplementation(async () => ({ ok: true, requests: [{ ...THREAD, engine: 'instinct' }] }));
+    await mountWide('/ai/c1/instinct');
+    const ta = el.querySelector('.composer textarea');
+    const btn = el.querySelector('.composer button[type=submit]');
+    await setDraft(ta, 'あ'.repeat(5000));
+    expect(el.querySelector('.draft-count').textContent).toContain('5,000 / 20,000');
+    expect(btn.disabled).toBe(false);
+    await setDraft(ta, 'あ'.repeat(20000));
+    expect(btn.disabled).toBe(false);
+    await setDraft(ta, 'あ'.repeat(20001));
+    expect(btn.disabled).toBe(true);
+    expect(el.querySelector('.draft-count').classList.contains('over')).toBe(true);
+    expect(el.querySelector('.draft-count').textContent).toContain('分けて送ってください');
+  });
+
+  it('keeps 4000 for Muse conversations', async () => {
+    result.mockImplementation(async () => ({
+      ok: true, id: 'c1', status: 'replied', round: 1, title: '', engine: 'muse',
+      messages: [{ round: 1, direction: 'out', text: '依頼です', at: '2026-11-25T01:00:00.000Z' }],
+    }));
+    listRequests.mockImplementation(async () => ({ ok: true, requests: [{ ...THREAD, engine: 'muse' }] }));
+    await mountWide('/ai/c1');
+    const ta = el.querySelector('.composer textarea');
+    await setDraft(ta, 'あ'.repeat(4001));
+    expect(el.querySelector('.draft-count').textContent).toContain('/ 4,000');
+    expect(el.querySelector('.composer button[type=submit]').disabled).toBe(true);
+  });
+});
