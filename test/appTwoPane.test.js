@@ -98,19 +98,59 @@ describe('desktop two-pane layout', () => {
 });
 
 describe('desktop composer keys', () => {
-  it('Enter sends, Shift+Enter and IME-composing Enter do not', async () => {
+  const mk = (init) => new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...init });
+
+  it('by default Enter sends; Shift+Enter and IME-composing Enter do not', async () => {
+    localStorage.removeItem('ai:enter-send:v1');
     await mountWide('/ai/c1/instinct');
     const ta = el.querySelector('.composer textarea');
-    const mk = (init) => new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...init });
+    const toggle = el.querySelector('.composer .enter-toggle input');
+    expect(toggle).not.toBeNull();
+    expect(toggle.checked).toBe(true);
     const shift = mk({ shiftKey: true });
     ta.dispatchEvent(shift);
     expect(shift.defaultPrevented).toBe(false);
     const ime = mk({ isComposing: true });
     ta.dispatchEvent(ime);
     expect(ime.defaultPrevented).toBe(false);
+    const ime229 = mk({ keyCode: 229 });
+    ta.dispatchEvent(ime229);
+    expect(ime229.defaultPrevented).toBe(false);
     const plain = mk({});
     ta.dispatchEvent(plain);
     expect(plain.defaultPrevented).toBe(true);
+  });
+
+  it('with "Enterで送信" off: Enter is a newline, Ctrl/Cmd+Enter sends, IME never sends; the choice is remembered', async () => {
+    localStorage.removeItem('ai:enter-send:v1');
+    await mountWide('/ai/c1/instinct');
+    const toggle = el.querySelector('.composer .enter-toggle input');
+    toggle.checked = false;
+    toggle.dispatchEvent(new Event('change', { bubbles: true }));
+    await flush();
+    expect(localStorage.getItem('ai:enter-send:v1')).toBe('off');
+    const ta = el.querySelector('.composer textarea');
+    const plain = mk({});
+    ta.dispatchEvent(plain);
+    expect(plain.defaultPrevented).toBe(false);
+    const ime = mk({ isComposing: true, ctrlKey: false });
+    ta.dispatchEvent(ime);
+    expect(ime.defaultPrevented).toBe(false);
+    const ctrl = mk({ ctrlKey: true });
+    ta.dispatchEvent(ctrl);
+    expect(ctrl.defaultPrevented).toBe(true);
+    const meta = mk({ metaKey: true });
+    ta.dispatchEvent(meta);
+    expect(meta.defaultPrevented).toBe(true);
+    expect(el.querySelector('.composer button[type=submit]')).not.toBeNull();
+    localStorage.removeItem('ai:enter-send:v1');
+  });
+
+  it('restores the saved "off" choice on the next load', async () => {
+    localStorage.setItem('ai:enter-send:v1', 'off');
+    await mountWide('/ai/c1/instinct');
+    expect(el.querySelector('.composer .enter-toggle input').checked).toBe(false);
+    localStorage.removeItem('ai:enter-send:v1');
   });
 });
 
