@@ -1083,6 +1083,22 @@ function dateGroupLabel(iso, now = new Date()) {
   if (days <= 7) return '過去7日';
   return 'それ以前';
 }
+// 返信を「> 」付きで入力欄へ引用する (長い返信は先頭の一部だけ)。
+const QUOTE_MAX = 300;
+function quoteReply(m) {
+  const text = String(m.text || '').trim();
+  const cut = text.length > QUOTE_MAX ? text.slice(0, QUOTE_MAX) + '…' : text;
+  const quoted = cut.split('\n').map((l) => '> ' + l).join('\n');
+  const base = draft.value ? draft.value.replace(/\s+$/, '') + '\n\n' : '';
+  draft.value = base + quoted + '\n\n';
+  void nextTick(() => {
+    const el = document.querySelector('.composer textarea');
+    if (el) {
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    }
+  });
+}
 const filteredRequests = computed(() => {
   const q = listQuery.value.trim().toLowerCase();
   if (!q) return requests.value;
@@ -2563,6 +2579,7 @@ onBeforeUnmount(() => {
         <div class="bubble" :class="m.direction">
           <div v-if="m.html !== null" class="md-body" v-html="m.html"></div>
           <template v-else>{{ m.text }}</template><span class="bubble-meta">{{ formatDateTime(m.at) }}</span>
+          <button v-if="m.direction === 'in'" class="bubble-quote" type="button" @click="quoteReply(m)">引用して返信</button>
           <button v-if="m.direction === 'in'" class="copy-btn" type="button" :aria-label="'この返信をコピー'" @click="copyReply(m, i)">{{ copiedIndex === i ? 'コピーしました' : 'コピー' }}</button>
           <span v-if="m.attachments && m.attachments.length" class="bubble-attachments">
             <template v-for="(a, j) in m.attachments" :key="j">

@@ -22,6 +22,15 @@ function ensureLinkHook() {
     if (node.tagName === 'A' && node.hasAttribute('href')) {
       node.setAttribute('target', '_blank');
       node.setAttribute('rel', 'noopener');
+      // 文面がそのまま URL のリンクは、ドメイン名つきの簡易カードにする
+      // (OGP の取得は行わない: 外部サイトへ余計に通信しないため)。
+      const href = node.getAttribute('href') || '';
+      if (/^https?:\/\//i.test(href) && node.textContent.trim() === href) {
+        try {
+          node.setAttribute('data-host', new URL(href).hostname.replace(/^www\./, ''));
+          node.classList.add('link-card');
+        } catch (e) { /* 不正な URL はそのまま */ }
+      }
     }
   });
 }
