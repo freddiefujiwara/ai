@@ -1825,6 +1825,7 @@ async function send() {
   threadError.value = '';
   // 新しく送ったら、待つのをやめた状態は解く (また返信を待つ)。
   if (currentId.value) delete stoppedWaiting.value[currentId.value];
+  if (sendFailed.value[sendKey]) delete sendFailed.value[sendKey];
   // 送信を始めた時点で、入力欄と添付プレビューをその場で空にする
   // (サーバーの応答を待たない)。送った文は仮表示 (showOptimisticOut)
   // ですぐ会話へ出る。応答が返るまで入力欄に文と添付が残っていると
