@@ -64,6 +64,8 @@ async function mountAndOpen(resultImpl) {
   // The default screen is the translate panel; go to the list via the 一覧 tab.
   [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
   await flush();
+  el.querySelector('.nav-menu')?.click();
+  await flush();
   el.querySelector('.request-row').click();
   await flush();
 }
@@ -125,9 +127,8 @@ describe('thread view header refresh', () => {
     // Go to the list via the 一覧 tab (the default screen is the translate panel).
     [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
     await flush();
-    // List view: the button is there.
-    expect(el.querySelector('.site-nav .session-note .nav-refresh')).not.toBeNull();
-
+    el.querySelector('.nav-menu')?.click();
+    await flush();
     // A new conversation has no id yet, so there is nothing to refresh.
     await openNewRequest();
     await flush();
@@ -186,25 +187,31 @@ describe('reply attachments', () => {
 async function openNewRequest() {
   [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.trim() === '依頼').click();
   await flush();
+  el.querySelector('.nav-menu')?.click();
+  await flush();
   el.querySelector('.new-request').click();
 }
 
-describe('back to list button', () => {
-  it('shows 「‹ 一覧」 on an open conversation and returns to the list', async () => {
+describe('list drawer button (replaces the old back-to-list page)', () => {
+  it('has no 「‹ 一覧」 button; ☰ opens the drawer and picking a request closes it', async () => {
     await mountAndOpen(async () => ({
       ok: true, id: 'c1', status: 'pending', round: 1, title: '', messages: [{ ...OUT_MSG }],
     }));
-    const back = el.querySelector('.thread-head .back-btn');
-    expect(back).not.toBeNull();
-    expect(back.textContent).toContain('一覧');
-    back.click();
+    expect(el.querySelector('.thread-head .back-btn')).toBeNull();
+    expect(el.querySelector('.nav-menu')).not.toBeNull();
+    expect(el.querySelector('.drawer')).toBeNull();
+    el.querySelector('.nav-menu').click();
     await flush();
-    expect(el.querySelector('.request-row')).not.toBeNull();
-    expect(el.querySelector('.thread-head')).toBeNull();
-    expect(window.location.pathname).toContain('/list');
+    expect(el.querySelector('.drawer .request-row')).not.toBeNull();
+    expect(el.querySelector('.drawer-backdrop')).not.toBeNull();
+    el.querySelector('.drawer .request-row').click();
+    await flush();
+    expect(el.querySelector('.drawer')).toBeNull();
+    expect(el.querySelector('.thread-head')).not.toBeNull();
+    expect(window.location.pathname).not.toContain('/list');
   });
 
-  it('shows the back button on the new-request screen too', async () => {
+  it('shows the ☰ button on the new-request screen too', async () => {
     app = createApp(App);
     app.mount(el);
     await flush();
@@ -212,7 +219,7 @@ describe('back to list button', () => {
     await flush();
     await openNewRequest();
     await flush();
-    expect(el.querySelector('.thread-head .back-btn')).not.toBeNull();
+    expect(el.querySelector('.nav-menu')).not.toBeNull();
   });
 });
 
@@ -222,7 +229,7 @@ describe('conversation stays visible while it refreshes', () => {
       ok: true, id: 'c1', status: 'replied', round: 1, title: '', messages: [{ ...OUT_MSG }],
     }));
     expect(el.textContent).toContain('依頼です');
-    el.querySelector('.thread-head .back-btn').click();
+    el.querySelector('.nav-menu').click();
     await flush();
 
     // Slow refetch on reopen: cached messages are visible immediately.
@@ -260,6 +267,8 @@ describe('muse-like interactions', () => {
     app.mount(el);
     await flush();
     [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
+    await flush();
+    el.querySelector('.nav-menu')?.click();
     await flush();
     const labels = [...el.querySelectorAll('.list-group-label')].map((l) => l.textContent);
     expect(labels).toEqual(['今日', 'それ以前']);

@@ -118,8 +118,8 @@ describe('parseRoutePath', () => {
     expect(parseRoutePath(null, '/ai/')).toEqual(EMPTY);
   });
 
-  it('reads the list and new paths', () => {
-    expect(parseRoutePath('/ai/list', '/ai/')).toEqual({ ...EMPTY, view: 'list' });
+  it('reads the new paths; the removed /ai/list reads as no route', () => {
+    expect(parseRoutePath('/ai/list', '/ai/')).toEqual(EMPTY);
     expect(parseRoutePath('/ai/new', '/ai/')).toEqual({ ...EMPTY, view: 'new' });
     expect(parseRoutePath('/ai/new/muse', '/ai/')).toEqual({
       ...EMPTY, view: 'new', engine: 'Muse',
@@ -213,9 +213,9 @@ describe('buildRouteUrl', () => {
       .toBe('/ai/translate/auto-en/muse');
   });
 
-  it('builds the list and new URLs as paths', () => {
+  it('builds the new URLs as paths', () => {
     expect(buildRouteUrl({ base: '/ai/', view: 'list', engine: 'groq', from: 'ja' }))
-      .toBe('/ai/list');
+      .not.toContain('list');
     expect(buildRouteUrl({
       base: '/ai/', view: 'new', engine: 'Muse', model: 'openai/gpt-oss-20b',
     })).toBe('/ai/new/muse');
@@ -249,7 +249,6 @@ describe('buildRouteUrl', () => {
     const cases = [
       { view: 'translate', engine: 'groq', model: 'openai/gpt-oss-20b', from: 'ja', to: 'zh' },
       { view: 'translate', engine: 'Muse', model: null, from: 'auto', to: 'en' },
-      { view: 'list', engine: null, model: null, from: null, to: null },
       { view: 'new', engine: 'groq', model: 'qwen/qwen3.8-27b', from: null, to: null },
       { view: 'new', engine: 'Muse', model: null, from: null, to: null },
     ];
@@ -290,9 +289,7 @@ describe('parseShareTokenHash (temporary access link)', () => {
 
 describe('parseRouteQuery (legacy PR #21 query form, read-only)', () => {
   it('reads the view and the selections', () => {
-    expect(parseRouteQuery('?v=list')).toEqual({
-      view: 'list', engine: null, model: null, from: null, to: null,
-    });
+    expect(parseRouteQuery('?v=list').view).toBeNull();
     expect(parseRouteQuery('?v=new&e=groq&m=openai%2Fgpt-oss-20b')).toEqual({
       view: 'new', engine: 'groq', model: 'openai/gpt-oss-20b', from: null, to: null,
     });
@@ -314,6 +311,6 @@ describe('parseRouteQuery (legacy PR #21 query form, read-only)', () => {
   });
 
   it('accepts a URLSearchParams instance', () => {
-    expect(parseRouteQuery(new URLSearchParams('v=list')).view).toBe('list');
+    expect(parseRouteQuery(new URLSearchParams('v=new')).view).toBe('new');
   });
 });

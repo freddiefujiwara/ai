@@ -555,6 +555,8 @@ describe('translate requests in the chat history', () => {
     // Go to the list via the 一覧 tab (the default screen is the translate panel).
     [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
     await flush();
+    el.querySelector('.nav-menu')?.click();
+    await flush();
     el.querySelector('.request-row').click();
     await flush();
 

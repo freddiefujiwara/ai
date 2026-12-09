@@ -146,6 +146,8 @@ describe('chat via direct Groq calls', () => {
     await mountApp();
     [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
     await flush();
+    el.querySelector('.nav-menu')?.click();
+    await flush();
     el.querySelector('.request-row').click();
     await flush();
 
@@ -219,6 +221,8 @@ describe('chat via direct Groq calls', () => {
 // 新しい依頼は、依頼タブ (一覧) の「新しい依頼」ボタンから始める。
 async function openNewRequest() {
   [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.trim() === '依頼').click();
+  await flush();
+  el.querySelector('.nav-menu')?.click();
   await flush();
   el.querySelector('.new-request').click();
 }

@@ -76,12 +76,11 @@ const shareLinkInputEl = ref(null);
 
 // 起動直後のデフォルト画面は翻訳パネル。会話の深リンクで開いた
 // 場合は onMounted / ログイン完了後にその会話へ切り替える。
-// 開いた URL が一覧 (/ai/list) や新しい依頼 (/ai/new) を指すなら、
+// 開いた URL が新しい依頼 (/ai/new) を指すなら、
 // 最初の描画からその画面にする。一覧の取得 (遅いことがある) を
 // 待つ間だけ翻訳画面が出る、という深リンクの不具合を防ぐ。
 function initialView() {
   const r = readRoute();
-  if (r.view === 'list') return 'list';
   if (r.view === 'new') return 'thread';
   return 'translate';
 }
@@ -97,7 +96,36 @@ if (wideMql) {
   if (wideMql.addEventListener) wideMql.addEventListener('change', onWideChange);
   else if (wideMql.addListener) wideMql.addListener(onWideChange);
 }
-const view = ref(initialView()); // 'list' | 'thread' | 'translate'
+const view = ref(initialView()); // 'thread' | 'translate' (一覧は常にサイドバー/ドロワー)
+// スマホ幅の一覧ドロワー (☰ で左から重なって出る)。PC幅では使わない。
+const drawerOpen = ref(false);
+function openDrawer() {
+  if (isWide.value || view.value === 'translate' || !session.value) return;
+  drawerOpen.value = true;
+}
+function closeDrawer() {
+  drawerOpen.value = false;
+}
+// 左端からの右スワイプで開き、ドロワー上の左スワイプで閉じる。
+let swipeStart = null;
+function onTouchStart(e) {
+  const t = e.touches && e.touches[0];
+  swipeStart = t ? { x: t.clientX, y: t.clientY } : null;
+}
+function onTouchEnd(e) {
+  const st = swipeStart;
+  swipeStart = null;
+  const t = e.changedTouches && e.changedTouches[0];
+  if (!st || !t) return;
+  const dx = t.clientX - st.x;
+  const dy = Math.abs(t.clientY - st.y);
+  if (dy > 60 || Math.abs(dx) < 60) return;
+  if (!drawerOpen.value && st.x <= 28 && dx > 0) openDrawer();
+  else if (drawerOpen.value && dx < 0) closeDrawer();
+}
+function onDrawerKey(e) {
+  if (e.key === 'Escape' && drawerOpen.value) closeDrawer();
+}
 const requests = ref([]);
 // PC幅のサイドバーの開閉 (アイコンだけに縮められる)。端末の好みとして覚える。
 const SIDEBAR_KEY = 'ai:sidebar:v1';
@@ -314,7 +342,7 @@ let pendingRoute = null;
 // ---- URL (History API) ----
 // 画面と選択状態はすべて URL のパスで表す (route.js が読み書き
 // の規則)。翻訳は /ai/translate/<from>-<to>[/<engine>[/<key>]]、
-// 一覧は /ai/list、新しい会話は /ai/new[/<engine>[/<key>]]、
+// 新しい会話は /ai/new[/<engine>[/<key>]]、
 // 会話は /ai/<id>[/<engine>[/<key>]]。画面遷移と会話の開閉は
 // 履歴に積み (push)、選択だけの変更はその場で置き換える
 // (replace。履歴を汚さない)。
@@ -362,9 +390,6 @@ function currentRouteUrl() {
       base: BASE_URL, view: 'new',
       engine: newEngine.value, model: groqModel.value,
     });
-  }
-  if (view.value === 'list') {
-    return buildRouteUrl({ base: BASE_URL, view: 'list' });
   }
   return buildRouteUrl({
     base: BASE_URL, view: 'translate',
@@ -440,14 +465,7 @@ function applyNewRoute(route) {
 async function applyScreenRoute(route, { reloadList = true } = {}) {
   stopPolling();
   invalidateThreadLoad();
-  if (route.view === 'list') {
-    currentId.value = null;
-    currentStatus.value = '';
-    currentTitle.value = '';
-    messages.value = [];
-    view.value = 'list';
-    if (reloadList) await loadList();
-  } else if (route.view === 'new') {
+  if (route.view === 'new') {
     openNew();
     applyNewRoute(route);
   } else {
@@ -797,7 +815,7 @@ function refreshThreadInBackground() {
 }
 
 // ヘッダーの更新ボタンの表示状態は、表示中の画面側の背景更新に合わせる。
-const refreshing = computed(() => (view.value === 'list' ? listRefreshing.value : threadRefreshing.value));
+const refreshing = computed(() => listRefreshing.value || threadRefreshing.value);
 // 一覧の表示行: 絞り込み後、最終更新の日付でグルーピングする
 // (今日 / 昨日 / 過去7日 / それ以前)。ラベル行と依頼行が交互に並ぶ。
 function dateGroupLabel(iso, now = new Date()) {
@@ -831,6 +849,8 @@ const listRows = computed(() => {
 
 // 2ペイン表示中か (依頼タブ かつ デスクトップ幅)。
 const twoPane = computed(() => isWide.value && view.value !== 'translate');
+// サイドバー表示 (PC) かドロワー (スマホ) か。一覧の中身の見せ方が共通。
+const sideStyled = computed(() => twoPane.value || drawerOpen.value);
 // 2ペインのサイドバーの更新: 一覧と、開いている会話をまとめて取り直す。
 const sidebarRefreshing = computed(() => listRefreshing.value || threadRefreshing.value);
 async function onSidebarRefresh() {
@@ -850,7 +870,8 @@ function goTab(tab) {
   if (tab === 'translate') {
     openTranslate();
     syncUrl(true);
-  } else {
+  } else if (view.value !== 'thread') {
+    // 依頼タブ: 翻訳からは「新しい依頼」へ。依頼の中にいるときは何もしない。
     backToList();
   }
 }
@@ -867,8 +888,9 @@ function goNewRequest() {
 // 会話を取り直す。どちらも読み込み表示で画面をブロックしない。
 async function onManualRefresh() {
   if (!session.value) return;
-  if (view.value === 'list') await refreshListInBackground();
-  else if (currentId.value) await refreshThreadInBackground();
+  const jobs = [refreshListInBackground()];
+  if (currentId.value) jobs.push(refreshThreadInBackground());
+  await Promise.all(jobs);
 }
 
 function startListPolling() {
@@ -888,11 +910,14 @@ function stopListPolling() {
 // 一覧を表示している間だけ定期取得する (詳細側のポーリングとは別系統)。
 function syncListPolling() {
   // 2ペインでは会話を開いている間も、左の一覧を60秒ごとに更新する。
-  if (session.value && (view.value === 'list' || twoPane.value)) startListPolling();
+  if (session.value && view.value !== 'translate') startListPolling();
   else stopListPolling();
 }
 
 watch([session, view, isWide], syncListPolling);
+watch([isWide, view], () => {
+  if (isWide.value || view.value === 'translate') drawerOpen.value = false;
+});
 
 // 新しい版が配信されていたら知らせる。ホーム画面のアプリでは
 // 開いた時点の JS が保持され続けるため、起動時と前面復帰の
@@ -955,13 +980,14 @@ function onVisibilityChange() {
     return;
   }
   maybeCheckForNewVersion();
-  if (session.value && (view.value === 'list' || twoPane.value) && listHiddenAt && Date.now() - listHiddenAt > 5000) {
+  if (session.value && view.value !== 'translate' && listHiddenAt && Date.now() - listHiddenAt > 5000) {
     listHiddenAt = 0;
     refreshListInBackground();
   }
 }
 
 function openNew() {
+  drawerOpen.value = false;
   invalidateThreadLoad();
   currentId.value = null;
   currentStatus.value = '';
@@ -1010,6 +1036,7 @@ watch(() => displayMessages.value.length, async (n, prev) => {
 // (深リンク起動・ログイン直後・popstate)。存在しない会話だった場合は
 // エラーを一覧側に出し、URLも一覧へ戻す (リトライはしない)。
 async function openThread(id, { push = true } = {}) {
+  drawerOpen.value = false;
   const seq = ++threadLoadSeq;
   currentId.value = id;
   const entry = requests.value.find((r) => r.id === id);
@@ -1049,8 +1076,8 @@ async function openThread(id, { push = true } = {}) {
     currentStatus.value = '';
     currentTitle.value = '';
     messages.value = [];
-    view.value = 'list';
-    listError.value = '指定された会話が見つかりませんでした。';
+    openNew();
+    threadError.value = '指定された会話が見つかりませんでした。';
     syncUrl(false);
     loadList();
     return;
@@ -1065,7 +1092,7 @@ async function openThread(id, { push = true } = {}) {
 function backToList({ push = true } = {}) {
   stopPolling();
   invalidateThreadLoad();
-  view.value = 'list';
+  openNew();
   syncUrl(push);
   loadList();
 }
@@ -1744,6 +1771,9 @@ function onAttachmentError(e) {
 
 onMounted(async () => {
   window.addEventListener('scroll', updateAtLatest, { passive: true });
+  window.addEventListener('touchstart', onTouchStart, { passive: true });
+  window.addEventListener('touchend', onTouchEnd, { passive: true });
+  window.addEventListener('keydown', onDrawerKey);
   restoreDrafts();
   maybeCheckForNewVersion();
   window.addEventListener('popstate', onPopState);
@@ -1784,6 +1814,9 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('scroll', updateAtLatest);
+  window.removeEventListener('touchstart', onTouchStart);
+  window.removeEventListener('touchend', onTouchEnd);
+  window.removeEventListener('keydown', onDrawerKey);
   if (wideMql) {
     if (wideMql.removeEventListener) wideMql.removeEventListener('change', onWideChange);
     else if (wideMql.removeListener) wideMql.removeListener(onWideChange);
@@ -1805,6 +1838,14 @@ onBeforeUnmount(() => {
   </div>
 
   <nav class="site-nav">
+    <button
+      v-if="session && !twoPane && view === 'thread'"
+      class="nav-menu"
+      type="button"
+      aria-label="依頼の一覧を開く"
+      :aria-expanded="drawerOpen"
+      @click="openDrawer"
+    >☰<span v-if="unreadCount > 0" class="menu-badge" aria-label="未読あり">{{ unreadCount }}</span></button>
     <a class="brand" :href="appBase" aria-label="トップへ移動" @click.prevent="goHome">
       <span class="brand-mark">智</span>
       <span class="brand-text">
@@ -1813,9 +1854,8 @@ onBeforeUnmount(() => {
       </span>
     </a>
     <span v-if="session" class="session-note">
-      <span v-if="view === 'list' && !twoPane && unreadCount > 0" class="unread-pill">未読 {{ unreadCount }}</span>
       <button
-        v-if="!twoPane && (view === 'list' || (view === 'thread' && currentId))"
+        v-if="!twoPane && view === 'thread' && currentId"
         class="ghost nav-refresh"
         type="button"
         :disabled="refreshing"
@@ -1955,8 +1995,9 @@ onBeforeUnmount(() => {
     </template>
 
 
-    <div v-else class="requests-layout" :class="{ 'two-pane': twoPane }">
-      <aside v-if="view === 'list' || twoPane" class="req-sidebar" :class="{ collapsed: twoPane && sidebarCollapsed }" aria-label="依頼の一覧">
+    <div v-else class="requests-layout" :class="{ 'two-pane': twoPane, 'drawer-open': drawerOpen && !twoPane }">
+      <div v-if="drawerOpen && !twoPane" class="drawer-backdrop" @click="closeDrawer"></div>
+      <aside v-if="twoPane || drawerOpen" class="req-sidebar" :class="{ collapsed: twoPane && sidebarCollapsed, drawer: !twoPane }" aria-label="依頼の一覧">
         <div v-if="twoPane && sidebarCollapsed" class="side-rail">
           <button class="rail-btn" type="button" aria-label="一覧を開く" title="一覧を開く" @click="toggleSidebar">»</button>
           <button class="rail-btn rail-new" type="button" aria-label="新しい依頼" title="新しい依頼" @click="goNewRequest">＋</button>
@@ -1974,8 +2015,9 @@ onBeforeUnmount(() => {
         </div>
         <template v-else>
       <p v-if="listError" class="error">{{ listError }}</p>
-      <div v-if="twoPane" class="side-head">
-        <button class="rail-btn side-toggle" type="button" aria-label="一覧を閉じる" title="一覧を閉じる" @click="toggleSidebar">«</button>
+      <div v-if="sideStyled" class="side-head">
+        <button v-if="twoPane" class="rail-btn side-toggle" type="button" aria-label="一覧を閉じる" title="一覧を閉じる" @click="toggleSidebar">«</button>
+        <button v-else class="rail-btn drawer-close" type="button" aria-label="一覧を閉じる" @click="closeDrawer">✕</button>
         <span class="side-title">依頼</span>
         <span v-if="unreadCount > 0" class="unread-pill">未読 {{ unreadCount }}</span>
         <button class="ghost nav-refresh side-refresh" type="button" :disabled="sidebarRefreshing" @click="onSidebarRefresh">{{ sidebarRefreshing ? '更新中…' : '更新' }}</button>
@@ -1992,7 +2034,7 @@ onBeforeUnmount(() => {
             <button class="ghost-btn" type="button" :disabled="deletingAllKind === 'chat'" @click="cancelDeleteAll">キャンセル</button>
           </div>
         </div>
-        <details v-else-if="twoPane" class="list-menu">
+        <details v-else-if="sideStyled" class="list-menu">
           <summary aria-label="その他の操作">⋯</summary>
           <button class="danger-btn" type="button" @click="askDeleteAll('chat')">全削除</button>
         </details>
@@ -2004,7 +2046,7 @@ onBeforeUnmount(() => {
       <ul v-else class="request-list">
         <template v-for="row in listRows" :key="row.key">
         <li v-if="row.type === 'label'" class="list-group-label">{{ row.label }}</li>
-        <li v-else class="request-item" :class="{ current: twoPane && view === 'thread' && row.r.id === currentId }">
+        <li v-else class="request-item" :class="{ current: sideStyled && view === 'thread' && row.r.id === currentId }">
           <div v-if="confirmDeleteId === row.r.id" class="delete-confirm">
             <p>この会話を削除しますか？メッセージもすべて削除されます。</p>
             <div class="delete-confirm-actions">
@@ -2013,7 +2055,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
           <template v-else>
-            <button class="request-row" type="button" :aria-current="twoPane && view === 'thread' && row.r.id === currentId ? 'true' : null" @click="openThread(row.r.id)">
+            <button class="request-row" type="button" :aria-current="sideStyled && view === 'thread' && row.r.id === currentId ? 'true' : null" @click="openThread(row.r.id)">
               <span v-if="unreadIdSet.has(row.r.id)" class="unread-dot" aria-label="未読の返信"></span>
               <span class="req-main">
                 <span class="req-title">{{ displayTitle(row.r) }}</span>
@@ -2035,7 +2077,6 @@ onBeforeUnmount(() => {
       <div v-if="view === 'thread'" class="req-pane">
     <div class="thread-screen">
       <div class="thread-head">
-        <button v-if="!twoPane" class="ghost-btn back-btn" type="button" @click="backToList()">‹ 一覧</button>
         <span class="thread-title">{{ currentId ? title : '新しい依頼' }}</span>
         <span v-if="currentId" class="engine-chip" :class="currentEngine">{{ engineLabel(currentEngine) }}</span>
       </div>
@@ -2131,9 +2172,6 @@ onBeforeUnmount(() => {
       </form>
     </div>
 
-      </div>
-      <div v-else-if="twoPane" class="req-pane pane-empty">
-        <p class="meta">左の一覧から依頼を選ぶか、「＋ 新しい依頼」を作成してください。</p>
       </div>
     </div>
 

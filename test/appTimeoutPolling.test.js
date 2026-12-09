@@ -65,6 +65,8 @@ async function mountAndOpen(resultImpl) {
   // The default screen is the translate panel; go to the list via the 一覧 tab.
   [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
   await flush();
+  el.querySelector('.nav-menu')?.click();
+  await flush();
   el.querySelector('.request-row').click();
   await flush();
 }
@@ -132,7 +134,10 @@ describe('timeout thread polling', () => {
     }));
     expect(result).toHaveBeenCalledTimes(1);
 
-    [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
+    // Leave the thread: ☰ → 新しい依頼.
+    el.querySelector('.nav-menu').click();
+    await flush();
+    el.querySelector('.new-request').click();
     await flush();
 
     await vi.advanceTimersByTimeAsync(180_000);

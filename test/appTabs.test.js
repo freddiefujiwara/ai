@@ -99,9 +99,13 @@ describe('header tabs (翻訳 / 依頼)', () => {
 
     tab('依頼').click();
     await flush();
-    expect(el.querySelector('.req-title')?.textContent).toContain('タブ確認用の会話');
+    // 依頼タブは「新しい依頼」へ。一覧は ☰ のドロワーから開く。
+    expect(el.querySelector('.thread-title')?.textContent).toContain('新しい依頼');
     expect(tab('依頼').classList.contains('active')).toBe(true);
     expect(tab('依頼').getAttribute('aria-selected')).toBe('true');
+    el.querySelector('.nav-menu').click();
+    await flush();
+    expect(el.querySelector('.req-title')?.textContent).toContain('タブ確認用の会話');
 
     el.querySelector('.new-request').click();
     await flush();
@@ -115,9 +119,11 @@ describe('header tabs (翻訳 / 依頼)', () => {
     expect(tab('翻訳').classList.contains('active')).toBe(true);
   });
 
-  it('keeps the 依頼 tab active while a conversation is open, and it leads back to the list', async () => {
+  it('keeps the 依頼 tab active while a conversation is open, and clicking it stays on the conversation', async () => {
     await mount();
     tab('依頼').click();
+    await flush();
+    el.querySelector('.nav-menu').click();
     await flush();
     el.querySelector('.request-row').click();
     await flush();
@@ -127,7 +133,8 @@ describe('header tabs (翻訳 / 依頼)', () => {
 
     tab('依頼').click();
     await flush();
-    expect(el.querySelector('.req-title')?.textContent).toContain('タブ確認用の会話');
+    expect(el.textContent).toContain('返信です');
+    expect(el.querySelector('.drawer')).toBeNull();
   });
 
   it('logo returns to the 翻訳 tab from any screen', async () => {
@@ -140,25 +147,14 @@ describe('header tabs (翻訳 / 依頼)', () => {
     expect(tab('翻訳').classList.contains('active')).toBe(true);
   });
 
-  it('a /ai/list deep link never shows the 翻訳 screen, even while the list is still loading', async () => {
-    let release;
-    listRequests.mockImplementation(() => new Promise((resolve) => {
-      release = () => resolve({ ok: true, requests: [{ ...THREAD }] });
-    }));
+  it('/ai/list is gone: it behaves like any unknown path and shows the 翻訳 screen', async () => {
     window.history.pushState(null, '', '/ai/list');
     app = createApp(App);
     app.mount(el);
     await flush();
-    // The list is still loading: the 依頼 tab is active and the
-    // translate panel is not shown.
-    expect(tab('依頼').classList.contains('active')).toBe(true);
-    expect(tab('翻訳').classList.contains('active')).toBe(false);
-    expect(el.querySelector('.translate-input')).toBeNull();
-    expect(window.location.pathname).toBe('/ai/list');
-    release();
-    await flush();
-    expect(el.querySelector('.req-title')?.textContent).toContain('タブ確認用の会話');
-    expect(tab('依頼').classList.contains('active')).toBe(true);
+    expect(el.querySelector('.translate-input')).not.toBeNull();
+    expect(tab('翻訳').classList.contains('active')).toBe(true);
+    expect(window.location.pathname).not.toContain('/list');
   });
 
   it('a /ai/new deep link shows the new request screen while the list is loading', async () => {

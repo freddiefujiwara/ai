@@ -1335,11 +1335,13 @@ button.ghost.active {
   margin-right: auto;
 }
 
-.requests-layout.two-pane .list-new {
+.requests-layout.two-pane .list-new,
+.requests-layout.drawer-open .list-new {
   margin-bottom: 10px;
 }
 
-.requests-layout.two-pane .list-actions {
+.requests-layout.two-pane .list-actions,
+.requests-layout.drawer-open .list-actions {
   display: flex;
   justify-content: flex-end;
   margin-bottom: 6px;
@@ -1517,4 +1519,68 @@ button.ghost.active {
 
 .req-sub > span {
   white-space: nowrap;
+}
+
+/* ---- スマホ幅の一覧ドロワー (☰ で左から重なって出る) ----
+   PCのサイドバーと同じ一覧。色は既存のまま。 */
+.nav-menu {
+  position: relative;
+  flex: none;
+  min-width: 40px;
+  min-height: 40px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: 1.15rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.menu-badge {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  min-width: 18px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: #fff;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.3;
+  text-align: center;
+}
+
+.drawer-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 59;
+  background: rgba(0, 0, 0, 0.35);
+}
+
+.req-sidebar.drawer {
+  position: fixed;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  z-index: 60;
+  width: min(86vw, 340px);
+  overflow-y: auto;
+  padding: 16px 14px 24px;
+  background: var(--bg);
+  border-right: 1px solid var(--border);
+  box-shadow: 0 0 24px rgba(0, 0, 0, 0.25);
+  animation: drawer-in 0.18s ease-out;
+}
+
+@keyframes drawer-in {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .req-sidebar.drawer { animation: none; }
 }

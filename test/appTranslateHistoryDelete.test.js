@@ -198,6 +198,8 @@ describe('inline delete confirmation (translate history)', () => {
     // but the tombstone keeps it out of the history.
     tabNamed('依頼').click();
     await flush();
+    el.querySelector('.nav-menu')?.click();
+    await flush();
     tabNamed('翻訳').click();
     await flush();
     expect(historyListCalls()).toBeGreaterThan(1);
