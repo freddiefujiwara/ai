@@ -94,3 +94,13 @@ describe('renderMarkdown', () => {
     expect(renderMarkdown('')).toBe('');
   });
 });
+
+describe('link cards', () => {
+  it('turns a bare URL link into a card with its host, but not a titled link', () => {
+    const bare = renderMarkdown('https://www.example.invalid/path?q=1');
+    expect(bare).toContain('class="link-card"');
+    expect(bare).toContain('data-host="example.invalid"');
+    const titled = renderMarkdown('[a title](https://example.invalid/x)');
+    expect(titled).not.toContain('link-card');
+  });
+});
