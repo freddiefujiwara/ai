@@ -1612,3 +1612,37 @@ button.ghost.active {
 @media (prefers-reduced-motion: reduce) {
   .req-sidebar.drawer { animation: none; }
 }
+
+/* 更新は ⟳ アイコン。文字は読み上げ用に残す。 */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.req-sidebar .side-refresh,
+.site-nav .nav-refresh {
+  min-width: 36px;
+  padding: 0 10px;
+  font-size: 1.1rem;
+  line-height: 1;
+}
+
+.refresh-icon {
+  display: inline-block;
+}
+
+.refresh-icon.spinning {
+  animation: refresh-spin 0.9s linear infinite;
+}
+
+@keyframes refresh-spin {
+  to { transform: rotate(360deg); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .refresh-icon.spinning { animation: none; }
+}

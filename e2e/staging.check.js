@@ -644,20 +644,20 @@ test("ai staging thread header refresh and reply attachments", async ({ page }) 
   // The header refresh button is available in the thread view too.
   const refresh = page.locator(".site-nav .session-note .nav-refresh");
   await expect(refresh).toBeVisible();
-  await expect(refresh).toHaveText("更新");
+  await expect(refresh).toContainText("更新");
 
   // Clicking re-fetches the open conversation in the background:
   // busy label + disabled while in flight, thread stays on screen.
   await refresh.click();
   await expect(refresh).toBeDisabled();
-  await expect(refresh).toHaveText("更新中…");
+  await expect(refresh).toContainText("更新中…");
   await expect(page.locator(".thread-loading")).toHaveCount(0);
   await expect(page.getByText("返信です")).toBeVisible();
   releaseSecond();
   clearTimeout(gateTimer);
 
   await expect(refresh).toBeEnabled();
-  await expect(refresh).toHaveText("更新");
+  await expect(refresh).toContainText("更新");
   expect(resultCalls).toBe(2);
 
   // The refreshed payload carries the attachment: a thumbnail
@@ -744,7 +744,7 @@ test("ai staging header refresh matches reader layout and background behavior", 
   // Position: inside the header's session-note, not the list row.
   const refresh = page.locator(".site-nav .session-note .nav-refresh");
   await expect(refresh).toBeVisible();
-  await expect(refresh).toHaveText("更新");
+  await expect(refresh).toContainText("更新");
   await expect(page.locator(".nav-tabs .nav-refresh")).toHaveCount(0);
   // The tab group holds only the two tabs (no refresh button).
   await expect(page.locator(".site-nav .nav-tabs button")).toHaveCount(2);
@@ -755,14 +755,14 @@ test("ai staging header refresh matches reader layout and background behavior", 
   ];
   await refresh.click();
   await expect(refresh).toBeDisabled();
-  await expect(refresh).toHaveText("更新中…");
+  await expect(refresh).toContainText("更新中…");
   // The conversation stays on screen (no blocking loading row).
   await expect(page.locator(".thread-head")).toBeVisible();
   releaseRefresh();
   clearTimeout(gateTimer);
 
   await expect(refresh).toBeEnabled();
-  await expect(refresh).toHaveText("更新");
+  await expect(refresh).toContainText("更新");
   // The unread count moves to the ☰ badge; the flag is in the drawer.
   await expect(page.locator(".nav-menu .menu-badge")).toHaveText("1");
   await page.locator(".nav-menu").click();
