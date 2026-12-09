@@ -214,3 +214,15 @@ describe('api wrapper', () => {
     expect(JSON.parse(seen[1].init.body)).toEqual({ action: 'answer', sessionToken: 's', id: 'x', text: 'plain follow up' });
   });
 });
+
+describe('result collect option', () => {
+  it('sends collect=0 only when collect is false', async () => {
+    const seen = [];
+    const fetcher = async (url) => { seen.push(url); return { ok: true, json: async () => ({ ok: true }) }; };
+    const { result } = await import('../src/lib/api.js');
+    await result('tok', 'id1', { fetcher, apiUrl: 'https://x.invalid/exec' });
+    await result('tok', 'id1', { collect: false, fetcher, apiUrl: 'https://x.invalid/exec' });
+    expect(seen[0]).not.toContain('collect=');
+    expect(seen[1]).toContain('collect=0');
+  });
+});

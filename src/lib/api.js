@@ -174,8 +174,14 @@ export function deleteRequest(sessionToken, id, opts) {
 }
 
 // 会話の状態とメッセージ一覧。-> { ok, id, status, round, messages }
-export function result(sessionToken, id, opts) {
-  return getJson({ action: 'result', sessionToken, id }, opts);
+// opts.collect=false は「Slack の返信取り込みを待たずに保存済みの
+// 内容だけ返す」速い読み出し (開いた直後の表示用)。旧バックエンドは
+// collect を無視して従来どおり取り込むので、そのまま使える。
+export function result(sessionToken, id, opts = {}) {
+  const { collect, ...rest } = opts || {};
+  const params = { action: 'result', sessionToken, id };
+  if (collect === false) params.collect = '0';
+  return getJson(params, rest);
 }
 
 // 会話の一覧 (新しい順)。-> { ok, requests: [{id, status, round, ...}] }
