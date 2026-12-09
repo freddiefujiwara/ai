@@ -59,8 +59,8 @@ function messageKey(m) {
   return `${m.round}|${m.direction}|${m.at}`;
 }
 
-// 返信の添付画像 (muse-gas の result が付ける attachments) は
-// {name, url} の文字列ペアだけを通す。使える添付が無い場合は
+// 返信の添付 (muse-gas の result が付ける attachments) は
+// {name, url} に、あれば fileId・contentType を添えて通す。使える添付が無い場合は
 // 空配列を返し、呼び出し側でキー自体を持たせない (添付の無い
 // 旧データや送信側メッセージとの後方互換のため)。
 export function normalizeAttachments(list) {
@@ -68,7 +68,12 @@ export function normalizeAttachments(list) {
   const out = [];
   for (const a of list) {
     if (!a || typeof a.url !== 'string' || !a.url) continue;
-    out.push({ name: typeof a.name === 'string' ? a.name : '', url: a.url });
+    const entry = { name: typeof a.name === 'string' ? a.name : '', url: a.url };
+    // 動画の描画 (Drive プレーヤー) に使う。動画対応より前の添付は
+    // どちらも持たず、画像として扱う。
+    if (typeof a.fileId === 'string' && a.fileId) entry.fileId = a.fileId;
+    if (typeof a.contentType === 'string' && a.contentType) entry.contentType = a.contentType;
+    out.push(entry);
   }
   return out;
 }

@@ -782,6 +782,16 @@ button.ghost.active {
   object-fit: cover;
 }
 
+.bubble .attachment-video {
+  display: block;
+  width: 100%;
+  max-width: 420px;
+  aspect-ratio: 16 / 9;
+  border: 0;
+  border-radius: 10px;
+  background: var(--surface);
+}
+
 /* Markdown レンダリングした返信文 (受信側の吹き出し内だけ)。
    吹き出しの幅 (画面幅の86%) に収まるよう、表とコードは
    はみ出さず内側でスクロール/折り返す。 */
@@ -1699,6 +1709,12 @@ button.ghost.active {
   background: var(--surface);
 }
 .attach-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.attach-thumb .attach-video {
   width: 100%;
   height: 100%;
   object-fit: cover;
