@@ -56,6 +56,8 @@ function groqContextMessages(newText) {
   const out = [];
   for (const m of messages.value) {
     if (!m || typeof m.text !== 'string' || !m.text) continue;
+    // 送信直後の仮表示 (今送る文そのもの) は末尾で足すので除く。
+    if (optimisticKey && `${m.round}|${m.direction}|${m.at}` === optimisticKey) continue;
     out.push({ role: m.direction === 'in' ? 'assistant' : 'user', content: m.text });
   }
   out.push({ role: 'user', content: newText });
@@ -406,6 +408,7 @@ function onComposerKeydown(e) {
   }
 }
 const sending = ref(false);
+let optimisticKey = ''; // 送信直後の仮表示のキー (showOptimisticOut)
 // 文字数の上限。サーバー(ai-gas)と同じ値: Muse(メール経由)は4000字、
 // Instinct と Groq は20000字。
 const PROMPT_LIMITS = { Muse: 4000, instinct: 20000, groq: 20000 };
@@ -1216,9 +1219,13 @@ async function openThread(id, { push = true } = {}) {
   confirmDeleteId.value = null;
   view.value = 'thread';
   threadLoading.value = !cached;
+  // Slack の返信を取り込むのは instinct の会話だけ (サーバー側)。
+  const fast = !cached && currentEngine.value === 'instinct';
   let res;
   try {
-    res = await refreshThread();
+    // 初めて開く会話は、まず保存済みの内容だけを速く取って表示する
+    // (Slack の返信取り込みを待たない)。取り込みは表示後に裏で行う。
+    res = await refreshThread({ fast });
   } finally {
     // 読み込み中表示を解除するのは、この読み込みが今も最新の
     // ときだけ (後から始まった別の読み込みの表示を消さない)。
@@ -1243,6 +1250,7 @@ async function openThread(id, { push = true } = {}) {
     return;
   }
   syncUrl(push);
+  if (fast && res && res.ok) void refreshThreadInBackground();
   if (messages.value.length > 0) await scrollToLatest();
 }
 
@@ -1287,7 +1295,7 @@ async function onPopState() {
 // replace=true は「手元の楽観表示をサーバー側の内容で揃え直す」用
 // (直接 Groq 経路の登録後)。通常のマージでは、手元だけにある
 // 楽観表示のタイムスタンプ違いが二重表示になるため用意した。
-async function refreshThread({ replace = false } = {}) {
+async function refreshThread({ replace = false, fast = false } = {}) {
   if (!session.value || !currentId.value) return { ok: false, notFound: false };
   // 取得の対象と世代を控える。応答が返るまでの間に別画面・別会話
   // へ移っていたら、その応答は今の画面のものではないので、状態へ
@@ -1297,7 +1305,7 @@ async function refreshThread({ replace = false } = {}) {
   const stale = () => seq !== threadLoadSeq || currentId.value !== targetId;
   threadFetchesInFlight += 1;
   try {
-    const data = await result(session.value.token, targetId);
+    const data = await result(session.value.token, targetId, fast ? { collect: false } : undefined);
     if (stale()) return { ok: false, notFound: false };
     currentStatus.value = data.status;
     if (typeof data.engine === 'string') currentEngine.value = normalizeEngine(data.engine);
@@ -1656,6 +1664,7 @@ async function tryDirectChat(text) {
     return false;
   }
   if (typeof answerText !== 'string' || !answerText) return false;
+  dropOptimisticOut();
   appendLocalExchange(text, answerText, nextRound());
   currentStatus.value = 'replied';
   if (isNew) saveEnginePref(newEngine.value);
@@ -1676,12 +1685,48 @@ async function tryDirectChat(text) {
           currentEngine.value = 'groq';
           syncUrl(true);
         }
-        if (currentId.value) return refreshThread({ replace: true });
+        if (currentId.value) {
+          noteSentInList(currentId.value, 'groq', text, nextRound() - 1, 'replied');
+          return refreshThread({ replace: true });
+        }
         return null;
       })
       .catch(() => {});
   }
   return true;
+}
+
+// 送信した瞬間に、送信文を会話へ仮表示する (サーバーの応答を待たない)。
+// 応答が来たら仮表示を外して確定した内容に置き換え、失敗したら外す。
+function showOptimisticOut(text, attachments) {
+  const msg = { round: nextRound(), direction: 'out', text, at: new Date().toISOString() };
+  if (attachments && attachments.length) msg.attachments = attachments;
+  optimisticKey = `${msg.round}|out|${msg.at}`;
+  messages.value = mergeMessages(messages.value, [msg]);
+}
+function dropOptimisticOut() {
+  if (!optimisticKey) return;
+  const key = optimisticKey;
+  optimisticKey = '';
+  messages.value = messages.value.filter((m) => `${m.round}|${m.direction}|${m.at}` !== key);
+}
+
+// 送信が通ったら、会話一覧 (ドロワー含む) にその会話を反映する。
+// 新しい会話は先頭へ足し、既存の会話は往復数・状態・最終更新を更新する。
+// そのうえで背景で一覧を取り直し、サーバー側の内容へ揃える。
+function noteSentInList(id, engine, text, round, status) {
+  if (!id) return;
+  const now = new Date().toISOString();
+  const rest = requests.value.filter((r) => r.id !== id);
+  const prev = requests.value.find((r) => r.id === id);
+  const entry = prev
+    ? { ...prev, status, round, last_activity_at: now }
+    : {
+      id, engine: normalizeEngine(engine), status, round, created_at: now, last_activity_at: now,
+      title: '', preview: String(text).split('\n')[0].trim().slice(0, 50),
+    };
+  requests.value = [entry, ...rest];
+  void refreshListInBackground();
 }
 
 async function send() {
@@ -1702,6 +1747,7 @@ async function send() {
   try {
     const engine = currentId.value ? currentEngine.value : newEngine.value;
     let sentRound = 1;
+    showOptimisticOut(text, outAtts);
     // Groq の会話は、まずブラウザから直接呼ぶ経路を試す。
     if (engine === 'groq' && await tryDirectChat(text)) {
       clearDraftFor(sendKey);
@@ -1723,8 +1769,10 @@ async function send() {
       // ask の応答に回答文が含まれていれば、result を取り直さず
       // その場で表示する (Groq の新しいバックエンド)。
       if (typeof data.answer === 'string' && data.answer) {
+        dropOptimisticOut();
         appendLocalExchange(text, data.answer, 1);
         currentStatus.value = 'replied';
+        noteSentInList(currentId.value, currentEngine.value, text, 1, 'replied');
         return;
       }
     } else {
@@ -1735,8 +1783,11 @@ async function send() {
       currentStatus.value = data.status;
       clearDraftFor(sendKey);
       if (typeof data.answer === 'string' && data.answer) {
-        appendLocalExchange(text, data.answer, Number(data.round) || nextRound());
+        const round = Number(data.round) || nextRound();
+        dropOptimisticOut();
+        appendLocalExchange(text, data.answer, round);
         currentStatus.value = 'replied';
+        noteSentInList(currentId.value, currentEngine.value, text, round, 'replied');
         return;
       }
       sentRound = Number(data.round) || nextRound();
@@ -1744,9 +1795,12 @@ async function send() {
     // 送信ボタンは answer/ask の応答で解放する。最後の取り直しは
     // 待たず、裏で実行してサーバー側の内容へ揃え直す
     // (refreshThread は内部で失敗を処理するので戻り値は不要)。
+    dropOptimisticOut();
     appendLocalOut(text, sentRound, outAtts);
+    noteSentInList(currentId.value, currentEngine.value, text, sentRound, 'pending');
     void refreshThread({ replace: true });
   } catch (e) {
+    dropOptimisticOut();
     if (!handleAuthFailure(e)) {
       threadError.value = /too long/i.test(String((e && e.message) || ''))
         ? `長すぎて送れませんでした(上限${draftLimit.value.toLocaleString('ja-JP')}字)。分けて送ってください。`
