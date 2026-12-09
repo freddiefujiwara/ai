@@ -4,6 +4,7 @@
 // 送る (サーバー側は postData.contents を JSON.parse する)。
 import { API_URL } from '../config.js';
 import { withRetry } from './retry.js';
+import { sliceVideo, readVideoChunk } from './attachVideo.js';
 
 function isRetryable(err) {
   if (err instanceof TypeError) return true;
@@ -76,6 +77,48 @@ export function uploadImage(sessionToken, image, opts) {
     dataBase64: (image && image.dataBase64) || '',
   };
   return postJson(body, opts);
+}
+
+// 動画の1スライスを送る (action: upload_chunk)。-> 途中は
+// { ok, received, total }、最後のスライスは upload と同じ
+// { ok, attachment: {name, url, fileId, contentType} }。
+// 8MiBのスライスでもbase64で約11MBになるので、既定より長い
+// タイムアウトを使う。
+export function uploadVideoChunk(sessionToken, chunk, opts) {
+  const body = {
+    action: 'upload_chunk',
+    sessionToken,
+    uploadId: (chunk && chunk.uploadId) || '',
+    index: (chunk && chunk.index) ?? 0,
+    total: (chunk && chunk.total) ?? 1,
+    name: (chunk && chunk.name) || 'video',
+    contentType: (chunk && chunk.contentType) || '',
+    dataBase64: (chunk && chunk.dataBase64) || '',
+  };
+  return postJson(body, { timeoutMs: 120000, ...opts });
+}
+
+// 動画を分割してアップロードする。1回のPOSTがGASの受信上限
+// (実測で約50MB) を超えないよう 8MiB ずつに切って順に送り、
+// サーバー側で1本に結合してもらう。-> upload と同じ最終応答。
+// opts.onProgress(done, total) で進捗を報告する。
+export async function uploadVideo(sessionToken, file, opts = {}) {
+  const { onProgress, ...rest } = opts || {};
+  const chunks = sliceVideo(file);
+  const uploadId = (globalThis.crypto && crypto.randomUUID)
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  const name = String((file && file.name) || 'video');
+  const contentType = String((file && file.type) || '').toLowerCase();
+  let last = null;
+  for (let i = 0; i < chunks.length; i += 1) {
+    const dataBase64 = await readVideoChunk(chunks[i]);
+    last = await uploadVideoChunk(sessionToken, {
+      uploadId, index: i, total: chunks.length, name, contentType, dataBase64,
+    }, rest);
+    if (onProgress) onProgress(i + 1, chunks.length);
+  }
+  return last;
 }
 
 // 新しい依頼を送る。-> { ok, id, status, engine }

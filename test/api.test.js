@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { postJson, getJson, exchangeSession, shareLogin, issueShareLink, ask, answer, rename, deleteRequest, listRequests, uploadImage } from '../src/lib/api.js';
+import { postJson, getJson, exchangeSession, shareLogin, issueShareLink, ask, answer, rename, deleteRequest, listRequests, uploadImage, uploadVideoChunk, uploadVideo } from '../src/lib/api.js';
 
 function okFetcher(data, seen) {
   return vi.fn(async (url, init) => {
@@ -67,6 +67,42 @@ describe('api wrapper', () => {
     // 添付なしのときは従来どおり attachments を送らない。
     await ask('s', 'plain', undefined, opts);
     expect(JSON.parse(seen[3].init.body)).toEqual({ action: 'ask', sessionToken: 's', prompt: 'plain' });
+  });
+
+  it('uploadVideoChunk sends the upload_chunk body with a long timeout', async () => {
+    const seen = [];
+    const f = okFetcher({ ok: true, received: 1, total: 2 }, seen);
+    await uploadVideoChunk('s', {
+      uploadId: 'up-1', index: 0, total: 2, name: 'c.mp4', contentType: 'video/mp4', dataBase64: 'QUJD',
+    }, { apiUrl: 'https://example.invalid/exec', fetcher: f });
+    expect(JSON.parse(seen[0].init.body)).toEqual({
+      action: 'upload_chunk', sessionToken: 's', uploadId: 'up-1',
+      index: 0, total: 2, name: 'c.mp4', contentType: 'video/mp4', dataBase64: 'QUJD',
+    });
+  });
+
+  it('uploadVideo slices the file and posts the chunks in order', async () => {
+    const seen = [];
+    const attachment = { name: 'c.mp4', url: 'https://drive.google.com/file/d/x/view', fileId: 'x', contentType: 'video/mp4' };
+    const f = vi.fn(async (url, init) => {
+      seen.push({ url, init });
+      const last = seen.length === 3;
+      return { ok: true, status: 200, json: async () => (last ? { ok: true, attachment } : { ok: true, received: seen.length, total: 3 }) };
+    });
+    const { VIDEO_CHUNK_BYTES } = await import('../src/lib/attachVideo.js');
+    const file = new File([new Uint8Array(VIDEO_CHUNK_BYTES * 2 + 4)], 'c.mp4', { type: 'video/mp4' });
+    const progress = [];
+    const out = await uploadVideo('s', file, {
+      apiUrl: 'https://example.invalid/exec', fetcher: f,
+      onProgress: (done, total) => progress.push([done, total]),
+    });
+    expect(out.attachment).toEqual(attachment);
+    expect(seen).toHaveLength(3);
+    const bodies = seen.map((s) => JSON.parse(s.init.body));
+    expect(bodies.map((b) => b.index)).toEqual([0, 1, 2]);
+    expect(bodies.every((b) => b.action === 'upload_chunk' && b.total === 3)).toBe(true);
+    expect(new Set(bodies.map((b) => b.uploadId)).size).toBe(1);
+    expect(progress).toEqual([[1, 3], [2, 3], [3, 3]]);
   });
 
   it('shareLogin and issueShareLink send the documented bodies', async () => {
