@@ -1661,3 +1661,24 @@ button.ghost.active {
 .enter-toggle input {
   accent-color: var(--primary);
 }
+
+/* 新しい依頼: カードと入力欄を画面中央にまとめる (見出しは上、入力欄は
+   カードのすぐ下)。既存の会話は従来どおり入力欄が下端。 */
+.thread-screen.new-request-screen > .thread-head {
+  margin-bottom: auto;
+}
+
+.thread-screen.new-request-screen > .composer {
+  position: static;
+  margin-top: 0;
+  margin-bottom: auto;
+  width: 100%;
+  max-width: 720px;
+  align-self: center;
+}
+
+.thread-screen.new-request-screen > .engine-toggle {
+  width: 100%;
+  max-width: 720px;
+  align-self: center;
+}

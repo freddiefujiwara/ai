@@ -97,6 +97,19 @@ describe('desktop two-pane layout', () => {
   });
 });
 
+describe('new-request layout', () => {
+  it('groups cards and composer in the centered new-request layout, not for an existing conversation', async () => {
+    await mountWide('/ai/new');
+    expect(el.querySelector('.thread-screen.new-request-screen .engine-toggle')).not.toBeNull();
+    expect(el.querySelector('.thread-screen.new-request-screen > .composer')).not.toBeNull();
+  });
+  it('keeps an existing conversation unchanged (no new-request class)', async () => {
+    await mountWide('/ai/c1/instinct');
+    expect(el.querySelector('.thread-screen')).not.toBeNull();
+    expect(el.querySelector('.thread-screen.new-request-screen')).toBeNull();
+  });
+});
+
 describe('desktop composer keys', () => {
   const mk = (init) => new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...init });
 
