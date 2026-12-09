@@ -170,6 +170,9 @@ test("ai staging mocked session: titles, loading UI, rename and delete", async (
   // Delete from the list as well (same two-step inline
   // confirmation): the last item goes and the empty state shows.
   const lastItem = page.locator(".request-item", { hasText: "付けた名前の会話" });
+  // Delete lives in the row's ⋯ menu (same on PC and phone).
+  await expect(lastItem.getByRole("button", { name: "削除", exact: true })).toBeHidden();
+  await lastItem.locator(".row-menu summary").click();
   await lastItem.getByRole("button", { name: "削除", exact: true }).click();
   // Once the confirmation opens, the row no longer shows the title,
   // so a hasText filter cannot find it anymore. Only one item is

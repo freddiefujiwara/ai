@@ -81,6 +81,13 @@ describe('desktop two-pane layout', () => {
     expect(el.querySelector('.req-pane .composer')).not.toBeNull();
   });
 
+  it('puts delete inside each row\'s ⋯ menu', async () => {
+    await mountWide('/ai/new');
+    const item = el.querySelector('.req-sidebar .request-item');
+    expect(item.querySelector(':scope > .danger-btn')).toBeNull();
+    expect(item.querySelector('details.row-menu summary')).not.toBeNull();
+    expect(item.querySelector('details.row-menu .danger-btn').textContent).toBe('削除');
+  });
   it('keeps refreshing the sidebar list while a conversation is open', async () => {
     await mountWide('/ai/c1/instinct');
     const before = listRequests.mock.calls.length;

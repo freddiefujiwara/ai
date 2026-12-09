@@ -1838,14 +1838,6 @@ onBeforeUnmount(() => {
   </div>
 
   <nav class="site-nav">
-    <button
-      v-if="session && !twoPane && view === 'thread'"
-      class="nav-menu"
-      type="button"
-      aria-label="依頼の一覧を開く"
-      :aria-expanded="drawerOpen"
-      @click="openDrawer"
-    >☰<span v-if="unreadCount > 0" class="menu-badge" aria-label="未読あり">{{ unreadCount }}</span></button>
     <a class="brand" :href="appBase" aria-label="トップへ移動" @click.prevent="goHome">
       <span class="brand-mark">智</span>
       <span class="brand-text">
@@ -1865,6 +1857,14 @@ onBeforeUnmount(() => {
         <button type="button" role="tab" :aria-selected="activeTab === 'translate'" :class="{ active: activeTab === 'translate' }" @click="goTab('translate')">翻訳</button>
         <button type="button" role="tab" :aria-selected="activeTab === 'requests'" :class="{ active: activeTab === 'requests' }" @click="goTab('requests')">依頼</button>
       </span>
+      <button
+        v-if="!twoPane && view === 'thread'"
+        class="nav-menu"
+        type="button"
+        aria-label="依頼の一覧を開く"
+        :aria-expanded="drawerOpen"
+        @click="openDrawer"
+      >☰<span v-if="unreadCount > 0" class="menu-badge" aria-label="未読あり">{{ unreadCount }}</span></button>
       <button class="nav-logout" type="button" @click="signOut">ログアウト</button>
     </span>
   </nav>
@@ -2067,7 +2067,11 @@ onBeforeUnmount(() => {
                 </span>
               </span>
             </button>
-            <button class="danger-btn" type="button" @click="askDeleteFromList(row.r)">削除</button>
+            <details v-if="sideStyled" class="row-menu">
+              <summary aria-label="この依頼の操作" title="この依頼の操作">⋯</summary>
+              <button class="danger-btn" type="button" @click="askDeleteFromList(row.r)">削除</button>
+            </details>
+            <button v-else class="danger-btn" type="button" @click="askDeleteFromList(row.r)">削除</button>
           </template>
         </li>
         </template>
