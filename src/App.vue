@@ -4,6 +4,7 @@ import { GOOGLE_CLIENT_ID, API_URL } from './config.js';
 import { loadSession, saveSession, clearSession } from './lib/session.js';
 import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, rename, deleteRequest, uploadImage, uploadVideo } from './lib/api.js';
 import { createGroqDirectClient } from './lib/groq-direct.js';
+import { sendErrorReason } from './lib/sendError.js';
 import { waitStatus } from './lib/waitStatus.js';
 import { normalizeRequests, mergeMessages, threadTitle, statusLabel, shouldPoll, formatDateTime, displayTitle, normalizeEngine, engineLabel } from './lib/chat.js';
 import { loadEnginePref, saveEnginePref } from './lib/engine.js';
@@ -663,17 +664,27 @@ const title = computed(() => {
 });
 const isPending = computed(() => shouldPoll(currentStatus.value));
 
+// 送信に失敗した会話 (キーは会話ID、新規は NEW_DRAFT_KEY) の、理由と
+// 送ろうとした内容。「再送」で同じ内容をもう一度送る。
+const failedSends = ref({});
+const currentFailedSend = computed(() => failedSends.value[currentId.value || NEW_DRAFT_KEY] || null);
+function resendFailed() {
+  const f = currentFailedSend.value;
+  if (!f || sending.value) return;
+  draft.value = f.text;
+  attachments.value = f.atts;
+  void send();
+}
 // 返信待ちの表示 (一覧のカードと会話画面で共通)。経過時間は30秒ごとに
 // 更新する。失敗は、この画面で送信に失敗した会話 (会話ID or 新規) の印。
 const nowMs = ref(Date.now());
 let nowTimer = null;
-const sendFailed = ref({});
 function waitChip(r) {
   return waitStatus({
     status: r.status,
     since: r.last_activity_at || r.created_at,
     now: nowMs.value,
-    failed: !!sendFailed.value[r.id],
+    failed: !!failedSends.value[r.id],
   });
 }
 const threadWaitChip = computed(() => {
@@ -684,7 +695,7 @@ const threadWaitChip = computed(() => {
     status: currentStatus.value,
     since,
     now: nowMs.value,
-    failed: !!sendFailed.value[currentId.value],
+    failed: !!failedSends.value[currentId.value],
   });
 });
 // 返信 (受信側) だけ Markdown として描くための HTML を用意する。
@@ -1825,7 +1836,7 @@ async function send() {
   threadError.value = '';
   // 新しく送ったら、待つのをやめた状態は解く (また返信を待つ)。
   if (currentId.value) delete stoppedWaiting.value[currentId.value];
-  if (sendFailed.value[sendKey]) delete sendFailed.value[sendKey];
+  if (failedSends.value[sendKey]) delete failedSends.value[sendKey];
   // 送信を始めた時点で、入力欄と添付プレビューをその場で空にする
   // (サーバーの応答を待たない)。送った文は仮表示 (showOptimisticOut)
   // ですぐ会話へ出る。応答が返るまで入力欄に文と添付が残っていると
@@ -1892,7 +1903,6 @@ async function send() {
     void refreshThread({ replace: true });
   } catch (e) {
     dropOptimisticOut();
-    sendFailed.value[sendKey] = true;
     // 送信できなかったので、文と添付を下書きへ戻す (送った会話が今
     // 開いていれば入力欄にも反映する)。既に別の文が入っていれば
     // 上書きしない。
@@ -1903,9 +1913,13 @@ async function send() {
       if (!attachments.value.length && sentAtts.length) attachments.value = sentAtts;
     }
     if (!handleAuthFailure(e)) {
-      threadError.value = /too long/i.test(String((e && e.message) || ''))
-        ? `長すぎて送れませんでした(上限${draftLimit.value.toLocaleString('ja-JP')}字)。分けて送ってください。`
-        : '送信できませんでした。もう一度お試しください。';
+      threadError.value = '';
+      failedSends.value[sendKey] = {
+        reason: sendErrorReason(e),
+        text,
+        atts: sentAtts,
+        tooLong: /too long/i.test(String((e && e.message) || '')),
+      };
     }
   } finally {
     sending.value = false;
@@ -2457,6 +2471,10 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <p v-if="threadError" class="error">{{ threadError }}</p>
+      <div v-if="currentFailedSend" class="send-failed" role="alert">
+        <p class="send-failed-text"><strong>送信できませんでした。</strong>{{ currentFailedSend.reason }}<template v-if="!currentFailedSend.tooLong"> 入力欄には文を残してあります。</template></p>
+        <button v-if="!currentFailedSend.tooLong" class="primary-btn send-retry" type="button" :disabled="sending || threadLoading" @click="resendFailed">再送</button>
+      </div>
       <p v-if="threadLoading" class="meta thread-loading"><span class="spinner"></span>読み込んでいます…</p>
       <div v-else class="messages">
         <div v-for="(m, i) in displayMessages" :key="i" class="bubble" :class="m.direction">

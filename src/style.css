@@ -1791,4 +1791,25 @@ button.ghost.active {
 .pending-note.stopped {
   flex-wrap: wrap;
   gap: 8px;
+.send-failed {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 8px 0 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--error);
+  border-radius: 12px;
+  color: var(--error);
+}
+
+.send-failed-text {
+  flex: 1 1 200px;
+  margin: 0;
+  font-size: 0.9rem;
+  overflow-wrap: anywhere;
+}
+
+.send-retry {
+  padding: 8px 18px;
 }
