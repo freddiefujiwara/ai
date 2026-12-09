@@ -1475,10 +1475,16 @@ async function refreshThread({ replace = false, fast = false } = {}) {
     if (data.status === 'replied') {
       seenMap.value = markSeen(seenMap.value || {}, currentId.value, data.round);
       saveSeen(seenMap.value);
-      // サーバーにも既読を伝える (RSS は未読の Instinct の返信だけ出す)。
-      // 返信の回ごとに1回だけ。失敗しても画面には影響させない。
-      if (currentEngine.value === 'instinct') {
-        const key = targetId + ':' + data.round;
+    }
+    // サーバーにも既読を伝える (RSS は未読の Instinct の返信だけ出す)。
+    // サーバー側の既読は「その時刻までの返信」なので、同じ回に短い受付の
+    // 返信のあと本回答が届く場合も、新しい返信が来るたびに伝え直す
+    // (回ごとに1回だけだと、本回答が RSS の未読に残る)。失敗しても画面には
+    // 影響させない。
+    if (currentEngine.value === 'instinct') {
+      const lastIn = [...messages.value].reverse().find((m) => m.direction === 'in');
+      if (lastIn) {
+        const key = targetId + ':' + lastIn.at + ':' + lastIn.text.length;
         if (!readReported.has(key)) {
           readReported.add(key);
           markRead(session.value.token, targetId).catch(() => { readReported.delete(key); });

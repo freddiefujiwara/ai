@@ -66,4 +66,22 @@ describe('mark_read', () => {
     await flush();
     expect(markRead).not.toHaveBeenCalled();
   });
+
+  it('reports again when a later reply arrives in the same round', async () => {
+    result.mockResolvedValue(reply('instinct'));
+    app = createApp(App);
+    app.mount(el);
+    await flush();
+    await flush();
+    expect(markRead).toHaveBeenCalledTimes(1);
+    const later = reply('instinct');
+    later.messages.push({ round: 1, direction: 'in', text: '本回答', at: '2026-12-10T00:05:00.000Z' });
+    result.mockResolvedValue(later);
+    await vi.advanceTimersByTimeAsync(16000);
+    await flush();
+    expect(markRead).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(16000);
+    await flush();
+    expect(markRead).toHaveBeenCalledTimes(2);
+  });
 });
