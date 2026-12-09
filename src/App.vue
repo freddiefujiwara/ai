@@ -685,7 +685,9 @@ async function onCredential(response) {
   try {
     const data = await exchangeSession(response.credential);
     adoptSession(data);
+    const navSeq = threadLoadSeq;
     await loadList();
+    if (threadLoadSeq !== navSeq) return;
     // 深リンクで来てログインした場合は、その会話を直接開く。
     // それ以外は、保持していた URL の画面・選択状態を反映する。
     const id = pendingThreadId || routeThreadId();
@@ -751,8 +753,9 @@ async function handleShareLogin(shareToken) {
     }
     resetGroqClient();
     adoptSession(data, 'share');
+    const navSeq = threadLoadSeq;
     await loadList();
-    if (!session.value) return;
+    if (!session.value || threadLoadSeq !== navSeq) return;
     await applyInitialRoute(route, threadId);
   } catch {
     bootError.value = 'この一時アクセスリンクは無効か、期限切れです。発行者に新しいリンクを依頼してください。';
@@ -2030,7 +2033,12 @@ onMounted(async () => {
   if (saved) {
     session.value = saved;
     seenMap.value = loadSeen();
+    // 一覧の取得を待つ間に、利用者が先にタブや会話を押すことがある。
+    // 画面遷移は必ず threadLoadSeq を進めるので、取得前後で値が
+    // 変わっていたら、起動時の URL を上書きせず利用者の操作を残す。
+    const navSeq = threadLoadSeq;
     await loadList();
+    if (threadLoadSeq !== navSeq) return;
     if (initialId && session.value) {
       // 深リンク: URLの会話を直接開く (最下部スクロール込み)。
       if (initialRoute.model) groqModel.value = initialRoute.model;
