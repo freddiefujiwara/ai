@@ -1904,6 +1904,12 @@ button.ghost.active {
   }
 }
 
+.enter-hint {
+  color: var(--muted);
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
 .md-body a.link-card {
   display: block;
   margin: 6px 0;

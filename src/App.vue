@@ -2711,6 +2711,7 @@ onBeforeUnmount(() => {
             <input type="checkbox" :checked="enterSends" @change="setEnterSends($event.target.checked)" />
             <span>Enterで送信</span>
           </label>
+          <span v-if="isWide" class="enter-hint">{{ enterSends ? 'Shift+Enterで改行' : 'Ctrl/⌘+Enterで送信' }}</span>
           <span v-if="draftLength > 0" class="draft-count" :class="{ over: draftTooLong }" role="status">{{ draftLength.toLocaleString('ja-JP') }} / {{ draftLimit.toLocaleString('ja-JP') }}<template v-if="draftTooLong">(超過。分けて送ってください)</template></span>
           <button class="primary-btn" type="submit" :disabled="sending || threadLoading || attachmentsUploading || !draft.trim() || draftTooLong">{{ sending ? '送信中…' : '送信' }}</button>
         </div>
