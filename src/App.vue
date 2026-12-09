@@ -1870,6 +1870,27 @@ function startEditTitle() {
   editingTitle.value = true;
 }
 
+// 一覧の ⋯ メニューから名前を変更する。その会話を開いて、名前の
+// 入力欄を出し、入力欄が見える位置へ移す。
+async function renameFromList(r, event) {
+  const menu = event && event.target && typeof event.target.closest === 'function'
+    ? event.target.closest('details') : null;
+  if (menu) menu.open = false;
+  if (!(view.value === 'thread' && currentId.value === r.id)) {
+    await openThread(r.id);
+  } else {
+    closeDrawer();
+  }
+  if (currentId.value !== r.id) return;
+  startEditTitle();
+  await nextTick();
+  const input = document.querySelector('.thread-actions .title-input');
+  if (input) {
+    if (typeof input.scrollIntoView === 'function') input.scrollIntoView({ block: 'center' });
+    input.focus();
+  }
+}
+
 function cancelEditTitle() {
   editingTitle.value = false;
 }
@@ -1899,13 +1920,6 @@ function askDeleteFromList(r) {
 function askDeleteFromHistory(h) {
   confirmDeleteAllKind.value = '';
   confirmDeleteId.value = h.id;
-}
-
-function askDeleteCurrent() {
-  if (currentId.value) {
-    confirmDeleteAllKind.value = '';
-    confirmDeleteId.value = currentId.value;
-  }
 }
 
 function cancelDelete() {
@@ -2346,9 +2360,15 @@ onBeforeUnmount(() => {
             </button>
             <details v-if="sideStyled" class="row-menu">
               <summary aria-label="この依頼の操作" title="この依頼の操作">⋯</summary>
-              <button class="danger-btn" type="button" @click="askDeleteFromList(row.r)">削除</button>
+              <div class="row-menu-items">
+                <button class="ghost-btn" type="button" @click="renameFromList(row.r, $event)">名前を変更</button>
+                <button class="danger-btn" type="button" @click="askDeleteFromList(row.r)">削除</button>
+              </div>
             </details>
-            <button v-else class="danger-btn" type="button" @click="askDeleteFromList(row.r)">削除</button>
+            <template v-else>
+              <button class="ghost-btn" type="button" @click="renameFromList(row.r, $event)">名前を変更</button>
+              <button class="danger-btn" type="button" @click="askDeleteFromList(row.r)">削除</button>
+            </template>
           </template>
         </li>
         </template>
@@ -2361,7 +2381,7 @@ onBeforeUnmount(() => {
         <span class="thread-title">{{ currentId ? title : '新しい依頼' }}</span>
         <span v-if="currentId" class="engine-chip" :class="currentEngine">{{ engineLabel(currentEngine) }}</span>
       </div>
-      <div v-if="currentId" class="thread-actions">
+      <div v-if="currentId && (editingTitle || confirmDeleteId === currentId)" class="thread-actions">
         <template v-if="editingTitle">
           <input
             v-model="titleDraft"
@@ -2383,10 +2403,6 @@ onBeforeUnmount(() => {
             <button class="ghost-btn" type="button" :disabled="deletingId === currentId" @click="cancelDelete">キャンセル</button>
           </div>
         </div>
-        <template v-else>
-          <button class="ghost-btn" type="button" @click="startEditTitle">名前を変更</button>
-          <button class="danger-btn" type="button" @click="askDeleteCurrent()">削除</button>
-        </template>
       </div>
       <p v-if="threadError" class="error">{{ threadError }}</p>
       <p v-if="threadLoading" class="meta thread-loading"><span class="spinner"></span>読み込んでいます…</p>

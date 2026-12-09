@@ -194,18 +194,19 @@ describe('inline delete confirmation (thread)', () => {
     await mountList();
     itemWith('一件目の会話').querySelector('.request-row').click();
     await flush();
-    expect(el.querySelector('.thread-actions')).not.toBeNull();
+    // The conversation header no longer has rename / delete buttons.
+    expect(el.querySelector('.thread-actions')).toBeNull();
 
-    const del = [...el.querySelectorAll('.thread-actions button')]
-      .find((b) => b.textContent.trim() === '削除');
-    del.click();
+    // Delete starts from the row's ⋯ menu; the same confirmation also
+    // shows in the thread actions of the open conversation.
+    el.querySelector('.nav-menu').click();
+    await flush();
+    itemWith('一件目の会話').querySelector('.row-menu .danger-btn').click();
     await flush();
     expect(confirmSpy).not.toHaveBeenCalled();
     const confirmBox = el.querySelector('.thread-actions .delete-confirm');
     expect(confirmBox).not.toBeNull();
     expect(confirmBox.textContent).toContain('この会話を削除しますか？メッセージもすべて削除されます。');
-    // The other action buttons are hidden while confirming.
-    expect(el.querySelector('.thread-actions').textContent).not.toContain('名前を変更');
 
     const doIt = [...confirmBox.querySelectorAll('button')]
       .find((b) => b.textContent.includes('本当に削除'));

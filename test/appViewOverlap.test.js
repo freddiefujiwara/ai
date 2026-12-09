@@ -102,7 +102,7 @@ describe('view transitions while a thread is loading', () => {
     [...el.querySelectorAll('.request-row')].find((r) => r.textContent.includes('前の会話A')).click();
     await flush();
     expect(el.querySelector('.thread-loading')).not.toBeNull();
-    expect(el.querySelector('.thread-actions')).not.toBeNull();
+    expect(el.querySelector('.thread-actions')).toBeNull();
 
     // Move to a new conversation before the load returns. The new
     // screen must be clean right away: no leftover loading spinner,
