@@ -1797,15 +1797,25 @@ function nextRound() {
 // 送信文と回答文を、その場の表示用に手元へ足す (楽観表示)。
 // サーバー側の内容との揃え直しは refreshThread({replace:true})
 // が担う。
-function appendLocalOut(text, round, attachments) {
-  const msg = { round, direction: 'out', text, at: new Date().toISOString() };
-  if (attachments && attachments.length) msg.attachments = attachments;
-  messages.value = mergeMessages(messages.value, [msg]);
+// 送った内容を会話のキャッシュにも即反映する。送信の応答を待つ間に
+// 別の会話へ移っても、戻ったときに送った文が先に表示される
+// (その後に背景で取り直して揃える)。表示中の会話でなければ
+// messages (画面) は触らない。
+function addLocalMessages(id, msgs) {
+  if (id === currentId.value) messages.value = mergeMessages(messages.value, msgs);
+  const cached = id ? threadCache.get(id) : null;
+  if (cached) cacheThread(id, { ...cached, messages: mergeMessages(cached.messages, msgs) });
 }
 
-function appendLocalExchange(text, answerText, round) {
+function appendLocalOut(text, round, attachments, id = currentId.value) {
+  const msg = { round, direction: 'out', text, at: new Date().toISOString() };
+  if (attachments && attachments.length) msg.attachments = attachments;
+  addLocalMessages(id, [msg]);
+}
+
+function appendLocalExchange(text, answerText, round, id = currentId.value) {
   const at = new Date().toISOString();
-  messages.value = mergeMessages(messages.value, [
+  addLocalMessages(id, [
     { round, direction: 'out', text, at },
     { round, direction: 'in', text: answerText, at },
   ]);
@@ -1928,6 +1938,7 @@ async function send() {
   try {
     const engine = currentId.value ? currentEngine.value : newEngine.value;
     let sentRound = 1;
+    let sentId = null;
     showOptimisticOut(text, outAtts);
     // Groq の会話は、まずブラウザから直接呼ぶ経路を試す。
     if (engine === 'groq' && await tryDirectChat(text)) {
@@ -1951,7 +1962,7 @@ async function send() {
       // その場で表示する (Groq の新しいバックエンド)。
       if (typeof data.answer === 'string' && data.answer) {
         dropOptimisticOut();
-        appendLocalExchange(text, data.answer, 1);
+        appendLocalExchange(text, data.answer, 1, data.id);
         currentStatus.value = 'replied';
         noteSentInList(currentId.value, currentEngine.value, text, 1, 'replied');
         return;
@@ -1959,25 +1970,27 @@ async function send() {
     } else {
       const answerOpts = currentEngine.value === 'groq' ? { model: groqModel.value } : {};
       if (outAtts.length) answerOpts.attachments = outAtts.map((a) => ({ fileId: a.fileId }));
-      const data = await answer(session.value.token, currentId.value, text, answerOpts);
+      const targetId = currentId.value;
+      const data = await answer(session.value.token, targetId, text, answerOpts);
       if (currentEngine.value === 'groq') saveGroqModelPref(groqModel.value);
       currentStatus.value = data.status;
       clearDraftFor(sendKey);
       if (typeof data.answer === 'string' && data.answer) {
         const round = Number(data.round) || nextRound();
         dropOptimisticOut();
-        appendLocalExchange(text, data.answer, round);
+        appendLocalExchange(text, data.answer, round, targetId);
         currentStatus.value = 'replied';
         noteSentInList(currentId.value, currentEngine.value, text, round, 'replied');
         return;
       }
       sentRound = Number(data.round) || nextRound();
+      sentId = targetId;
     }
     // 送信ボタンは answer/ask の応答で解放する。最後の取り直しは
     // 待たず、裏で実行してサーバー側の内容へ揃え直す
     // (refreshThread は内部で失敗を処理するので戻り値は不要)。
     dropOptimisticOut();
-    appendLocalOut(text, sentRound, outAtts);
+    appendLocalOut(text, sentRound, outAtts, sentId || currentId.value);
     noteSentInList(currentId.value, currentEngine.value, text, sentRound, 'pending');
     void refreshThread({ replace: true });
   } catch (e) {
