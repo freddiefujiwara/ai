@@ -14,6 +14,7 @@ vi.mock('../src/lib/api.js', () => ({
   rename: vi.fn(),
   deleteRequest: vi.fn(),
   uploadImage: vi.fn(),
+  uploadVideo: vi.fn(),
 }));
 
 // FileReader/canvas は jsdom と fake timers で不安定なので、前処理は
@@ -39,7 +40,7 @@ vi.mock('../src/lib/attachVideo.js', async (importOriginal) => {
 });
 
 import App from '../src/App.vue';
-import { ask, answer, result, listRequests, uploadImage } from '../src/lib/api.js';
+import { ask, answer, result, listRequests, uploadImage, uploadVideo } from '../src/lib/api.js';
 
 const mk = (id, preview, engine) => ({
   id, status: 'replied', round: 1, engine: engine || 'Muse',
@@ -114,11 +115,18 @@ beforeEach(() => {
     ok: true,
     attachment: {
       name: image.name,
-      url: String(image.contentType || '').startsWith('video/')
-        ? `https://drive.google.com/file/d/fid-${image.name}/view`
-        : `https://lh3.googleusercontent.com/d/${image.name}`,
+      url: `https://lh3.googleusercontent.com/d/${image.name}`,
       fileId: `fid-${image.name}`,
       contentType: image.contentType,
+    },
+  }));
+  uploadVideo.mockImplementation(async (_t, file) => ({
+    ok: true,
+    attachment: {
+      name: file.name,
+      url: `https://drive.google.com/file/d/fid-${file.name}/view`,
+      fileId: `fid-${file.name}`,
+      contentType: file.type,
     },
   }));
   ask.mockImplementation(async () => ({ ok: true, id: 'new-1', status: 'pending', round: 1, engine: 'Muse' }));
@@ -253,7 +261,7 @@ describe('attachments UI', () => {
     expect(frame.getAttribute('src')).toBe('https://drive.google.com/file/d/fid-clip.mp4/preview');
   });
 
-  it('refuses a second video, over-30MB videos and other types', async () => {
+  it('refuses a second video, over-100MB videos and other types', async () => {
     await mount();
     await openNewRequest();
     const mp4 = (name) => new File([new Uint8Array([1, 2, 3])], name, { type: 'video/mp4' });
@@ -261,9 +269,9 @@ describe('attachments UI', () => {
     expect(el.querySelectorAll('.attach-thumb')).toHaveLength(1);
     expect(el.querySelector('.attach-error').textContent).toContain('動画は1本まで');
     const big = new File([new Uint8Array([1])], 'big.mp4', { type: 'video/mp4' });
-    Object.defineProperty(big, 'size', { value: 31 * 1024 * 1024 });
+    Object.defineProperty(big, 'size', { value: 101 * 1024 * 1024 });
     await dropAndSettle([big]);
-    expect(el.querySelector('.attach-error').textContent).toContain('30MB');
+    expect(el.querySelector('.attach-error').textContent).toContain('100MB');
     expect(el.querySelectorAll('.attach-thumb')).toHaveLength(1);
     const avi = new File([new Uint8Array([1])], 'x.avi', { type: 'video/avi' });
     await dropAndSettle([avi]);

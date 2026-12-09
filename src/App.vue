@@ -2,7 +2,7 @@
 import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
 import { GOOGLE_CLIENT_ID, API_URL } from './config.js';
 import { loadSession, saveSession, clearSession } from './lib/session.js';
-import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, rename, deleteRequest, uploadImage } from './lib/api.js';
+import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, rename, deleteRequest, uploadImage, uploadVideo } from './lib/api.js';
 import { createGroqDirectClient } from './lib/groq-direct.js';
 import { normalizeRequests, mergeMessages, threadTitle, statusLabel, shouldPoll, formatDateTime, displayTitle, normalizeEngine, engineLabel } from './lib/chat.js';
 import { loadEnginePref, saveEnginePref } from './lib/engine.js';
@@ -13,7 +13,7 @@ import { renderMarkdown } from './lib/markdown.js';
 import { buildReloadUrl, detectNewVersion } from './lib/versionCheck.js';
 import { saveDrafts, takeDrafts, clearDrafts } from './lib/draft.js';
 import { isAttachableImage, shrinkImage, ATTACH_MAX_COUNT, ATTACH_MAX_BYTES } from './lib/attachImage.js';
-import { isAttachableVideo, isVideoAttachment, prepareVideo, drivePreviewUrl, videoPreviewUrl, VIDEO_MAX_COUNT, VIDEO_MAX_BYTES } from './lib/attachVideo.js';
+import { isAttachableVideo, isVideoAttachment, drivePreviewUrl, videoPreviewUrl, VIDEO_MAX_COUNT, VIDEO_MAX_BYTES } from './lib/attachVideo.js';
 import {
   TRANSLATE_LANGS, TRANSLATE_SOURCE_AUTO, detectLang, translateLangLabel,
   buildTranslateRequest, extractOriginalText, isTranslateRequest,
@@ -297,7 +297,7 @@ async function addAttachmentFiles(files) {
     }
     if (isVideo) {
       if (file.size > VIDEO_MAX_BYTES) {
-        attachError.value = '30MB を超える動画は添付できません';
+        attachError.value = '100MB を超える動画は添付できません';
         continue;
       }
       if (attachments.value.filter((a) => a.kind === 'video').length >= VIDEO_MAX_COUNT) {
@@ -317,15 +317,26 @@ async function addAttachmentFiles(files) {
     };
     attachments.value = [...attachments.value, item];
     try {
-      const prepared = isVideo ? await prepareVideo(file) : await shrinkImage(file);
-      if (!isVideo) {
-        item.thumb = `data:${prepared.contentType};base64,${prepared.dataBase64}`;
-        attachments.value = [...attachments.value];
-      }
-      const data = await uploadImage(session.value.token, prepared);
+      // 動画は8MiBずつの分割アップロード (1回のPOSTでは100MBを
+      // 送れないため)。画像は縮小して1回で送る。
+      const data = isVideo
+        ? await uploadVideo(session.value.token, file, {
+          onProgress: (done, total) => {
+            item.progress = { done, total };
+            attachments.value = [...attachments.value];
+          },
+        })
+        : await (async () => {
+          const prepared = await shrinkImage(file);
+          item.thumb = `data:${prepared.contentType};base64,${prepared.dataBase64}`;
+          attachments.value = [...attachments.value];
+          const uploaded = await uploadImage(session.value.token, prepared);
+          uploaded.attachment.contentType = uploaded.attachment.contentType || prepared.contentType;
+          return uploaded;
+        })();
       item.fileId = data.attachment.fileId;
       item.url = data.attachment.url;
-      item.contentType = data.attachment.contentType || prepared.contentType;
+      item.contentType = data.attachment.contentType || String(file.type).toLowerCase();
       item.name = data.attachment.name || item.name;
       item.uploading = false;
     } catch (e) {
@@ -2340,7 +2351,7 @@ onBeforeUnmount(() => {
           >
             <video v-if="a.kind === 'video' && a.previewUrl" class="attach-video" :src="a.previewUrl" controls muted playsinline></video>
             <img v-else-if="a.thumb" :src="a.thumb" :alt="a.name" />
-            <span v-if="a.uploading" class="attach-status">送信中…</span>
+            <span v-if="a.uploading" class="attach-status">送信中…<template v-if="a.progress"> {{ a.progress.done }}/{{ a.progress.total }}</template></span>
             <span v-else-if="a.error" class="attach-status">失敗</span>
             <button type="button" class="attach-remove" :aria-label="a.name + ' の添付を取り消す'" @click="removeAttachment(a)">×</button>
           </div>
@@ -2353,7 +2364,7 @@ onBeforeUnmount(() => {
             type="button"
             class="ghost-btn attach-btn"
             aria-label="画像や動画を添付"
-            title="画像や動画を添付 (4件まで・動画は1本30MBまで)"
+            title="画像や動画を添付 (4件まで・動画は1本100MBまで)"
             :disabled="sending || threadLoading || attachments.length >= ATTACH_MAX_COUNT"
             @click="onAttachButtonClick"
           >📎</button>
