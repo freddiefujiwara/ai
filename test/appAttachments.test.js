@@ -28,6 +28,16 @@ vi.mock('../src/lib/attachImage.js', async (importOriginal) => {
   };
 });
 
+vi.mock('../src/lib/attachVideo.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return {
+    ...actual,
+    prepareVideo: vi.fn(async (file) => ({
+      name: file.name, contentType: file.type, dataBase64: 'QUJD',
+    })),
+  };
+});
+
 import App from '../src/App.vue';
 import { ask, answer, result, listRequests, uploadImage } from '../src/lib/api.js';
 
@@ -70,6 +80,7 @@ beforeEach(() => {
     JSON.stringify({ token: 'dummy', role: 'owner', expiresAt: '2999-01-01T00:00:00.000Z' }),
   );
   localStorage.setItem('ai:seen:v1', '{}');
+  window.URL.createObjectURL = vi.fn(() => 'blob:dummy-preview');
   document.body.innerHTML = '';
   el = document.createElement('div');
   document.body.appendChild(el);
@@ -81,7 +92,15 @@ beforeEach(() => {
     const sent = atts.length
       ? [{
         round: 1, direction: 'out', text: 'この画面を見て', at: '2026-11-25T01:00:00.000Z',
-        attachments: atts.map((a) => ({ name: `${a.fileId}.png`, url: `https://lh3.googleusercontent.com/d/${a.fileId}`, fileId: a.fileId })),
+        attachments: atts.map((a) => {
+          const isVid = String(a.fileId).includes('mp4');
+          return {
+            name: `${a.fileId}.png`,
+            url: isVid ? `https://drive.google.com/file/d/${a.fileId}/view` : `https://lh3.googleusercontent.com/d/${a.fileId}`,
+            fileId: a.fileId,
+            ...(isVid ? { contentType: 'video/mp4' } : {}),
+          };
+        }),
       }]
       : [];
     return {
@@ -95,8 +114,11 @@ beforeEach(() => {
     ok: true,
     attachment: {
       name: image.name,
-      url: `https://lh3.googleusercontent.com/d/${image.name}`,
+      url: String(image.contentType || '').startsWith('video/')
+        ? `https://drive.google.com/file/d/fid-${image.name}/view`
+        : `https://lh3.googleusercontent.com/d/${image.name}`,
       fileId: `fid-${image.name}`,
+      contentType: image.contentType,
     },
   }));
   ask.mockImplementation(async () => ({ ok: true, id: 'new-1', status: 'pending', round: 1, engine: 'Muse' }));
@@ -172,7 +194,7 @@ describe('attachments UI', () => {
     await openNewRequest();
     await dropAndSettle([png('1.png'), png('2.png'), png('3.png'), png('4.png'), png('5.png')]);
     expect(el.querySelectorAll('.attach-thumb')).toHaveLength(4);
-    expect(el.querySelector('.attach-error').textContent).toContain('4枚');
+    expect(el.querySelector('.attach-error').textContent).toContain('4件');
     expect(el.querySelector('.attach-btn').disabled).toBe(true);
     expect(uploadImage).toHaveBeenCalledTimes(4);
   });
@@ -210,5 +232,42 @@ describe('attachments UI', () => {
     for (let i = 0; i < 6; i += 1) await flush();
     expect(answer).toHaveBeenCalledTimes(1);
     expect(answer.mock.calls[0][3].attachments).toEqual([{ fileId: 'fid-z.png' }]);
+  });
+
+  it('attaches a video with a player preview and sends its fileId', async () => {
+    await mount();
+    await openNewRequest();
+    const mp4 = (name) => new File([new Uint8Array([1, 2, 3])], name, { type: 'video/mp4' });
+    await dropAndSettle([mp4('clip.mp4')]);
+    expect(el.querySelectorAll('.attach-thumb')).toHaveLength(1);
+    expect(el.querySelector('.attach-thumb video.attach-video')).toBeTruthy();
+    const ta = el.querySelector('.composer textarea');
+    ta.value = 'この動画を見て';
+    ta.dispatchEvent(new Event('input'));
+    el.querySelector('.composer').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await dropAndSettle([]);
+    const opts = ask.mock.calls[ask.mock.calls.length - 1][3];
+    expect(opts.attachments).toEqual([{ fileId: 'fid-clip.mp4' }]);
+    const frame = el.querySelector('.bubble .attachment-video');
+    expect(frame).toBeTruthy();
+    expect(frame.getAttribute('src')).toBe('https://drive.google.com/file/d/fid-clip.mp4/preview');
+  });
+
+  it('refuses a second video, over-30MB videos and other types', async () => {
+    await mount();
+    await openNewRequest();
+    const mp4 = (name) => new File([new Uint8Array([1, 2, 3])], name, { type: 'video/mp4' });
+    await dropAndSettle([mp4('a.mp4'), mp4('b.mp4')]);
+    expect(el.querySelectorAll('.attach-thumb')).toHaveLength(1);
+    expect(el.querySelector('.attach-error').textContent).toContain('動画は1本まで');
+    const big = new File([new Uint8Array([1])], 'big.mp4', { type: 'video/mp4' });
+    Object.defineProperty(big, 'size', { value: 31 * 1024 * 1024 });
+    await dropAndSettle([big]);
+    expect(el.querySelector('.attach-error').textContent).toContain('30MB');
+    expect(el.querySelectorAll('.attach-thumb')).toHaveLength(1);
+    const avi = new File([new Uint8Array([1])], 'x.avi', { type: 'video/avi' });
+    await dropAndSettle([avi]);
+    expect(el.querySelector('.attach-error').textContent).toContain('MP4 / MOV / WebM');
+    expect(el.querySelectorAll('.attach-thumb')).toHaveLength(1);
   });
 });
