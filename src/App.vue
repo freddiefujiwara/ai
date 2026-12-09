@@ -1517,8 +1517,26 @@ function pollThread() {
 // でも開いている間は15秒間隔で取り直す。同じ間隔で
 // 動いていれば張り直さない。画面を離れるときの stopPolling は
 // どちらの間隔のタイマーも止める。
+// 「待つのをやめる」: サーバー側の処理は止めない (ai-gas に取り消しは
+// 無い)。この画面で5秒ごとに見に行くのをやめ、待ち表示を畳むだけ。
+// 返信が届けば、ゆっくりした取り直しで表示される。
+const stoppedWaiting = ref({});
+const waitingStopped = computed(() => !!(currentId.value && stoppedWaiting.value[currentId.value]));
+function stopWaiting() {
+  if (!currentId.value) return;
+  stoppedWaiting.value[currentId.value] = true;
+  syncThreadPolling(currentStatus.value);
+}
+function resumeWaiting() {
+  if (!currentId.value) return;
+  delete stoppedWaiting.value[currentId.value];
+  syncThreadPolling(currentStatus.value);
+  void pollThread();
+}
+
 function syncThreadPolling(status) {
-  const ms = status === 'pending' ? PENDING_POLL_MS
+  const stopped = !!(currentId.value && stoppedWaiting.value[currentId.value]);
+  const ms = status === 'pending' ? (stopped ? TIMEOUT_POLL_MS : PENDING_POLL_MS)
     : status === 'timeout' ? TIMEOUT_POLL_MS
     : status === 'replied' && currentEngine.value === 'instinct' ? 15_000
       : 0;
@@ -1911,6 +1929,8 @@ async function send() {
   const sentAtts = attachments.value;
   sending.value = true;
   threadError.value = '';
+  // 新しく送ったら、待つのをやめた状態は解く (また返信を待つ)。
+  if (currentId.value) delete stoppedWaiting.value[currentId.value];
   if (failedSends.value[sendKey]) delete failedSends.value[sendKey];
   // 送信を始めた時点で、入力欄と添付プレビューをその場で空にする
   // (サーバーの応答を待たない)。送った文は仮表示 (showOptimisticOut)
@@ -2589,7 +2609,8 @@ onBeforeUnmount(() => {
         </div>
         </template>
       </div>
-      <p v-if="isPending && !threadLoading" class="pending-note"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>返信を待っています（目安1〜2分、最大10分）</p>
+      <p v-if="isPending && !threadLoading && !waitingStopped" class="pending-note"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>返信を待っています（目安1〜2分、最大10分）<button class="ghost-btn stop-wait" type="button" @click="stopWaiting">待つのをやめる</button></p>
+      <p v-else-if="isPending && !threadLoading" class="pending-note stopped">待つのをやめました。返信が届けば、ここに表示されます。<button class="ghost-btn stop-wait" type="button" @click="resumeWaiting">また待つ</button></p>
       <p v-if="currentStatus === 'timeout' && !threadLoading" class="error">返信がまだ届いていません。届き次第、ここに表示されます。</p>
       <div v-if="!currentId" class="engine-toggle" role="group" aria-label="相手のAIを選ぶ">
         <button

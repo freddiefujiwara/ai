@@ -1792,6 +1792,17 @@ button.ghost.active {
   margin: 0;
 }
 
+.pending-note .stop-wait {
+  margin-left: 10px;
+  padding: 4px 12px;
+  font-size: 0.82rem;
+}
+
+.pending-note.stopped {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
 .date-sep {
   display: flex;
   justify-content: center;
