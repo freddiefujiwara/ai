@@ -1347,6 +1347,39 @@ async function scrollToLatest() {
   atLatest.value = true;
 }
 
+// 会話を開いた直後の着地位置を安定させる。画像・フォント・読み込み表示の
+// 差し替え・背景の取り直しで高さが後から変わるため、1回スクロールした
+// だけでは最新からずれる。開いてから少しの間は、高さが変わるたびに
+// 最新へ戻し直す。ユーザーが自分で触って動かしたら、その時点でやめる。
+let landingCleanup = null;
+function stopLanding() {
+  if (landingCleanup) { landingCleanup(); landingCleanup = null; }
+}
+function holdLanding(seq, ms = 1500) {
+  stopLanding();
+  if (typeof window === 'undefined') return;
+  const stillThis = () => seq === threadLoadSeq && view.value === 'thread';
+  const repin = () => { if (stillThis()) { window.scrollTo({ top: latestTop(), behavior: 'auto' }); updateAtLatest(); } };
+  const timers = [0, 80, 200, 400, 800, ms].map((t) => setTimeout(repin, t));
+  let ro = null;
+  const target = document.querySelector('.thread-screen') || document.body;
+  if (typeof ResizeObserver === 'function') {
+    ro = new ResizeObserver(repin);
+    ro.observe(target);
+  }
+  const touch = () => stopLanding();
+  window.addEventListener('touchstart', touch, { passive: true, once: true });
+  window.addEventListener('wheel', touch, { passive: true, once: true });
+  const end = setTimeout(stopLanding, ms + 100);
+  landingCleanup = () => {
+    timers.forEach(clearTimeout);
+    clearTimeout(end);
+    if (ro) ro.disconnect();
+    window.removeEventListener('touchstart', touch);
+    window.removeEventListener('wheel', touch);
+  };
+}
+
 watch(() => displayMessages.value.length, async (n, prev) => {
   if (view.value !== 'thread' || threadLoading.value || !(n > prev) || prev === 0) return;
   if (atLatest.value) await scrollToLatest();
@@ -1376,6 +1409,9 @@ async function openThread(id, { push = true } = {}) {
   confirmDeleteId.value = null;
   view.value = 'thread';
   threadLoading.value = !cached;
+  // 前回の内容 (キャッシュ) を出した直後に、取得を待たず最新へ着地する。
+  // 取得後の位置合わせまで画面が中途半端な位置のまま見えるのを防ぐ。
+  if (cached && cached.messages.length > 0) { await scrollToLatest(); holdLanding(seq); }
   // Slack の返信を取り込むのは instinct の会話だけ (サーバー側)。
   const fast = !cached && currentEngine.value === 'instinct';
   let res;
@@ -1408,7 +1444,7 @@ async function openThread(id, { push = true } = {}) {
   }
   syncUrl(push);
   if (fast && res && res.ok) void refreshThreadInBackground();
-  if (messages.value.length > 0) await scrollToLatest();
+  if (messages.value.length > 0) { await scrollToLatest(); holdLanding(seq); }
 }
 
 // 一覧への遷移 (削除後など内部都合のもの) は履歴に積む (push) が
@@ -1551,6 +1587,7 @@ function syncThreadPolling(status) {
 }
 
 function stopPolling() {
+  stopLanding();
   if (pollTimer) {
     clearInterval(pollTimer);
     pollTimer = null;
