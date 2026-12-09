@@ -4,6 +4,7 @@ import { GOOGLE_CLIENT_ID, API_URL } from './config.js';
 import { loadSession, saveSession, clearSession } from './lib/session.js';
 import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, rename, deleteRequest, uploadImage, uploadVideo } from './lib/api.js';
 import { createGroqDirectClient } from './lib/groq-direct.js';
+import { sendErrorReason } from './lib/sendError.js';
 import { normalizeRequests, mergeMessages, threadTitle, statusLabel, shouldPoll, formatDateTime, displayTitle, normalizeEngine, engineLabel } from './lib/chat.js';
 import { loadEnginePref, saveEnginePref } from './lib/engine.js';
 import { GROQ_MODELS, loadGroqModelPref, saveGroqModelPref } from './lib/model.js';
@@ -661,6 +662,18 @@ const title = computed(() => {
   return threadTitle(forTitle, currentRequest.value?.created_at);
 });
 const isPending = computed(() => shouldPoll(currentStatus.value));
+
+// 送信に失敗した会話 (キーは会話ID、新規は NEW_DRAFT_KEY) の、理由と
+// 送ろうとした内容。「再送」で同じ内容をもう一度送る。
+const failedSends = ref({});
+const currentFailedSend = computed(() => failedSends.value[currentId.value || NEW_DRAFT_KEY] || null);
+function resendFailed() {
+  const f = currentFailedSend.value;
+  if (!f || sending.value) return;
+  draft.value = f.text;
+  attachments.value = f.atts;
+  void send();
+}
 // 返信 (受信側) だけ Markdown として描くための HTML を用意する。
 // 送信文は従来どおりプレーンテキストのまま (html は null) で、
 // 翻訳依頼の送信文は指示を取り除いて原文だけを表示する。
@@ -1767,6 +1780,7 @@ async function send() {
   const sentAtts = attachments.value;
   sending.value = true;
   threadError.value = '';
+  if (failedSends.value[sendKey]) delete failedSends.value[sendKey];
   // 送信を始めた時点で、入力欄と添付プレビューをその場で空にする
   // (サーバーの応答を待たない)。送った文は仮表示 (showOptimisticOut)
   // ですぐ会話へ出る。応答が返るまで入力欄に文と添付が残っていると
@@ -1843,9 +1857,13 @@ async function send() {
       if (!attachments.value.length && sentAtts.length) attachments.value = sentAtts;
     }
     if (!handleAuthFailure(e)) {
-      threadError.value = /too long/i.test(String((e && e.message) || ''))
-        ? `長すぎて送れませんでした(上限${draftLimit.value.toLocaleString('ja-JP')}字)。分けて送ってください。`
-        : '送信できませんでした。もう一度お試しください。';
+      threadError.value = '';
+      failedSends.value[sendKey] = {
+        reason: sendErrorReason(e),
+        text,
+        atts: sentAtts,
+        tooLong: /too long/i.test(String((e && e.message) || '')),
+      };
     }
   } finally {
     sending.value = false;
@@ -2377,6 +2395,10 @@ onBeforeUnmount(() => {
         </template>
       </div>
       <p v-if="threadError" class="error">{{ threadError }}</p>
+      <div v-if="currentFailedSend" class="send-failed" role="alert">
+        <p class="send-failed-text"><strong>送信できませんでした。</strong>{{ currentFailedSend.reason }}<template v-if="!currentFailedSend.tooLong"> 入力欄には文を残してあります。</template></p>
+        <button v-if="!currentFailedSend.tooLong" class="primary-btn send-retry" type="button" :disabled="sending || threadLoading" @click="resendFailed">再送</button>
+      </div>
       <p v-if="threadLoading" class="meta thread-loading"><span class="spinner"></span>読み込んでいます…</p>
       <div v-else class="messages">
         <div v-for="(m, i) in displayMessages" :key="i" class="bubble" :class="m.direction">
