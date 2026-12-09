@@ -39,7 +39,13 @@ vi.mock('../src/lib/attachVideo.js', async (importOriginal) => {
   };
 });
 
+vi.mock('../src/lib/compressVideo.js', async (importOriginal) => {
+  const actual = await importOriginal();
+  return { ...actual, compressVideo: vi.fn(actual.compressVideo) };
+});
+
 import App from '../src/App.vue';
+import { compressVideo } from '../src/lib/compressVideo.js';
 import { ask, answer, result, listRequests, uploadImage, uploadVideo } from '../src/lib/api.js';
 
 const mk = (id, preview, engine) => ({
@@ -259,6 +265,34 @@ describe('attachments UI', () => {
     const frame = el.querySelector('.bubble .attachment-video');
     expect(frame).toBeTruthy();
     expect(frame.getAttribute('src')).toBe('https://drive.google.com/file/d/fid-clip.mp4/preview');
+  });
+
+  it('uploads the compressed file for a large video, and the original when compression fails', async () => {
+    await mount();
+    await openNewRequest();
+    const big = (name) => {
+      const f = new File([new Uint8Array([1, 2, 3])], name, { type: 'video/quicktime' });
+      Object.defineProperty(f, 'size', { value: 60 * 1024 * 1024 });
+      return f;
+    };
+    const small = new File([new Uint8Array([1])], 'small.mp4', { type: 'video/mp4' });
+    const orig = big('rec.mov');
+    // 圧縮が成功した場合は圧縮後のファイルが送られる。
+    compressVideo.mockImplementationOnce(async () => ({ file: small, method: 'webcodecs', attempts: [] }));
+    await dropAndSettle([orig]);
+    expect(uploadVideo.mock.calls[uploadVideo.mock.calls.length - 1][1]).toBe(small);
+    expect(el.querySelectorAll('.attach-thumb.failed')).toHaveLength(0);
+  });
+
+  it('keeps going with the original when every compression level fails', async () => {
+    await mount();
+    await openNewRequest();
+    const f = new File([new Uint8Array([1, 2, 3])], 'rec.mov', { type: 'video/quicktime' });
+    Object.defineProperty(f, 'size', { value: 60 * 1024 * 1024 });
+    // 実装のまま (jsdom には WebCodecs がなく ffmpeg.wasm も未設定) -> 元のまま送る。
+    await dropAndSettle([f]);
+    expect(uploadVideo.mock.calls[uploadVideo.mock.calls.length - 1][1]).toBe(f);
+    expect(el.querySelectorAll('.attach-thumb.failed')).toHaveLength(0);
   });
 
   it('refuses a second video, over-100MB videos and other types', async () => {

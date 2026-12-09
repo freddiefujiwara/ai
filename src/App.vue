@@ -13,6 +13,7 @@ import { renderMarkdown } from './lib/markdown.js';
 import { buildReloadUrl, detectNewVersion } from './lib/versionCheck.js';
 import { saveDrafts, takeDrafts, clearDrafts } from './lib/draft.js';
 import { isAttachableImage, shrinkImage, ATTACH_MAX_COUNT, ATTACH_MAX_BYTES } from './lib/attachImage.js';
+import { compressVideo } from './lib/compressVideo.js';
 import { isAttachableVideo, isVideoAttachment, drivePreviewUrl, videoPreviewUrl, VIDEO_MAX_COUNT, VIDEO_MAX_BYTES } from './lib/attachVideo.js';
 import {
   TRANSLATE_LANGS, TRANSLATE_SOURCE_AUTO, detectLang, translateLangLabel,
@@ -322,7 +323,25 @@ async function addAttachmentFiles(files) {
       // 動画は8MiBずつの分割アップロード (1回のPOSTでは100MBを
       // 送れないため)。画像は縮小して1回で送る。
       const data = isVideo
-        ? await uploadVideo(session.value.token, file, {
+        ? await uploadVideo(session.value.token, await (async () => {
+          // 大きい動画は送る前にブラウザで縮める。使えない・失敗した時は
+          // 元の動画がそのまま返るので、送信は必ず続けられる。
+          item.compressing = true;
+          item.compressPercent = 0;
+          attachments.value = [...attachments.value];
+          try {
+            const r = await compressVideo(file, {
+              onProgress: (p) => {
+                item.compressPercent = Math.round(p * 100);
+                attachments.value = [...attachments.value];
+              },
+            });
+            return r.file;
+          } finally {
+            item.compressing = false;
+            attachments.value = [...attachments.value];
+          }
+        })(), {
           onProgress: (done, total) => {
             item.progress = { done, total };
             attachments.value = [...attachments.value];
@@ -2405,7 +2424,8 @@ onBeforeUnmount(() => {
           >
             <video v-if="a.kind === 'video' && a.previewUrl" class="attach-video" :src="a.previewUrl" controls muted playsinline></video>
             <img v-else-if="a.thumb" :src="a.thumb" :alt="a.name" />
-            <span v-if="a.uploading" class="attach-status">送信中…<template v-if="a.progress"> {{ a.progress.done }}/{{ a.progress.total }}</template></span>
+            <span v-if="a.uploading && a.compressing" class="attach-status">圧縮中… {{ a.compressPercent }}%</span>
+            <span v-else-if="a.uploading" class="attach-status">送信中…<template v-if="a.progress"> {{ a.progress.done }}/{{ a.progress.total }}</template></span>
             <span v-else-if="a.error" class="attach-status">失敗</span>
             <button type="button" class="attach-remove" :aria-label="a.name + ' の添付を取り消す'" @click="removeAttachment(a)">×</button>
           </div>
