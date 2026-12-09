@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 
-const css = readFileSync(new URL('../src/style.css', import.meta.url), 'utf8');
+const css = readFileSync('src/style.css', 'utf8');
 const rule = (sel) => {
   const m = css.match(new RegExp(`\\.status-chip\\.${sel} \\{([^}]*)\\}`));
   return m ? m[1] : '';
