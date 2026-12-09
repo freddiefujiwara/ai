@@ -2,7 +2,7 @@
 import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
 import { GOOGLE_CLIENT_ID, API_URL } from './config.js';
 import { loadSession, saveSession, clearSession } from './lib/session.js';
-import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, rename, markRead, deleteRequest, uploadImage, uploadVideo } from './lib/api.js';
+import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, searchRequests, rename, markRead, deleteRequest, uploadImage, uploadVideo } from './lib/api.js';
 import { createGroqDirectClient } from './lib/groq-direct.js';
 import { withDateSeparators } from './lib/dateSep.js';
 import { tabTitle } from './lib/tabTitle.js';
@@ -149,6 +149,10 @@ function toggleSidebar() {
 function railInitial(r) {
   return Array.from(displayTitle(r).trim())[0] || '・';
 }
+// 本文検索 (サーバー側) でヒットした会話ID。題名・先頭行の端末内の絞り込みに足す。
+const bodyHitIds = ref(new Set());
+let bodySearchSeq = 0;
+let bodySearchTimer = null;
 const listQuery = ref(''); // サイドバー/一覧の絞り込み (端末内のみ)
 
 const listLoading = ref(false);
@@ -1082,7 +1086,26 @@ function dateGroupLabel(iso, now = new Date()) {
 const filteredRequests = computed(() => {
   const q = listQuery.value.trim().toLowerCase();
   if (!q) return requests.value;
-  return requests.value.filter((r) => `${displayTitle(r)} ${r.preview || ''}`.toLowerCase().includes(q));
+  return requests.value.filter((r) => bodyHitIds.value.has(r.id) || `${displayTitle(r)} ${r.preview || ''}`.toLowerCase().includes(q));
+});
+watch(listQuery, (value) => {
+  const q = value.trim();
+  const seq = ++bodySearchSeq;
+  if (bodySearchTimer) clearTimeout(bodySearchTimer);
+  if (!q || !session.value) {
+    bodyHitIds.value = new Set();
+    return;
+  }
+  bodySearchTimer = setTimeout(async () => {
+    try {
+      const data = await searchRequests(session.value.token, q);
+      if (seq !== bodySearchSeq || !data || !Array.isArray(data.requests)) return;
+      bodyHitIds.value = new Set(data.requests.map((r) => r.id));
+    } catch (e) {
+      // 検索が使えない (ai-gas 未対応・通信失敗) ときは端末内の絞り込みだけにする
+      if (seq === bodySearchSeq) bodyHitIds.value = new Set();
+    }
+  }, 400);
 });
 // 日付グループの折りたたみ (ラベルを押して開閉。検索中は全部開く)。
 const collapsedGroups = ref(new Set());
