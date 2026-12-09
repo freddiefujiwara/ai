@@ -88,3 +88,20 @@ describe('desktop two-pane layout', () => {
     expect(listRequests.mock.calls.length).toBeGreaterThan(before);
   });
 });
+
+describe('desktop composer keys', () => {
+  it('Enter sends, Shift+Enter and IME-composing Enter do not', async () => {
+    await mountWide('/ai/c1/instinct');
+    const ta = el.querySelector('.composer textarea');
+    const mk = (init) => new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, ...init });
+    const shift = mk({ shiftKey: true });
+    ta.dispatchEvent(shift);
+    expect(shift.defaultPrevented).toBe(false);
+    const ime = mk({ isComposing: true });
+    ta.dispatchEvent(ime);
+    expect(ime.defaultPrevented).toBe(false);
+    const plain = mk({});
+    ta.dispatchEvent(plain);
+    expect(plain.defaultPrevented).toBe(true);
+  });
+});
