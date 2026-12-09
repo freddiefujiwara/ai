@@ -2091,7 +2091,7 @@ onBeforeUnmount(() => {
             </template>
       </aside>
       <div v-if="view === 'thread'" class="req-pane">
-    <div class="thread-screen">
+    <div class="thread-screen" :class="{ 'new-request-screen': !currentId }">
       <div class="thread-head">
         <span class="thread-title">{{ currentId ? title : '新しい依頼' }}</span>
         <span v-if="currentId" class="engine-chip" :class="currentEngine">{{ engineLabel(currentEngine) }}</span>
