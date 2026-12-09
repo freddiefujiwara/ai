@@ -1365,23 +1365,51 @@ button.ghost.active {
   gap: 8px;
 }
 
-/* サイドバーの行: 削除はホバー/フォーカス時だけ見せる (スマホ幅は常時)。 */
-.requests-layout.two-pane .request-item {
+/* サイドバーの行: PCもスマホも同じ。削除は右端の「⋯」メニューの中。 */
+.requests-layout.two-pane .request-item,
+.requests-layout.drawer-open .request-item {
   position: relative;
 }
 
-.requests-layout.two-pane .request-item > .danger-btn {
+.row-menu {
   position: absolute;
-  top: 8px;
-  right: 8px;
-  padding: 4px 10px;
-  opacity: 0;
-  transition: opacity 0.12s;
+  top: 6px;
+  right: 6px;
 }
 
-.requests-layout.two-pane .request-item:hover > .danger-btn,
-.requests-layout.two-pane .request-item:focus-within > .danger-btn {
-  opacity: 1;
+.row-menu summary {
+  cursor: pointer;
+  list-style: none;
+  padding: 0 8px;
+  color: var(--muted);
+  font-size: 1.1rem;
+  line-height: 1.6;
+  border-radius: 8px;
+}
+
+.row-menu summary::-webkit-details-marker {
+  display: none;
+}
+
+.row-menu summary:hover,
+.row-menu[open] summary {
+  background: var(--surface-elevated);
+}
+
+.row-menu[open] > .danger-btn {
+  position: absolute;
+  top: 100%;
+  right: 0;
+  z-index: 5;
+  margin-top: 4px;
+  padding: 6px 14px;
+  white-space: nowrap;
+  box-shadow: var(--shadow-sm);
+}
+
+.requests-layout.two-pane .request-item .req-title,
+.requests-layout.drawer-open .request-item .req-title {
+  padding-right: 28px;
 }
 
 .requests-layout.two-pane .request-item.current .request-row {
