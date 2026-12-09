@@ -1,12 +1,13 @@
 // 返信待ちの表示を、一覧のカードと会話画面で同じにする。
 // 送信済み / 返信待ち n分 / 返信あり / 失敗 の4種類。純粋関数。
 
-// 経過ミリ秒を「n分」「n時間m分」にする。1分未満は空文字。
+// 経過ミリ秒を「n分」「n時間m分」「n日」にする。1分未満は空文字。
 export function formatElapsed(ms) {
   if (!Number.isFinite(ms) || ms < 60_000) return '';
   const min = Math.floor(ms / 60_000);
   if (min < 60) return `${min}分`;
   const h = Math.floor(min / 60);
+  if (h >= 24) return `${Math.floor(h / 24)}日`;
   const m = min % 60;
   return m ? `${h}時間${m}分` : `${h}時間`;
 }

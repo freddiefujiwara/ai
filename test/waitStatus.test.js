@@ -11,6 +11,7 @@ describe('formatElapsed', () => {
     expect(formatElapsed(59 * 60_000 + 59_000)).toBe('59分');
     expect(formatElapsed(60 * 60_000)).toBe('1時間');
     expect(formatElapsed(125 * 60_000)).toBe('2時間5分');
+    expect(formatElapsed(26 * 3600_000)).toBe('1日');
     expect(formatElapsed(NaN)).toBe('');
   });
 });
