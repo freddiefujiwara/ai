@@ -105,3 +105,30 @@ describe('desktop composer keys', () => {
     expect(plain.defaultPrevented).toBe(true);
   });
 });
+
+describe('collapsible sidebar', () => {
+  it('collapses to an icon rail, keeps open/close in localStorage, and expands again', async () => {
+    await mountWide('/ai/c1/instinct');
+    expect(el.querySelector('.req-sidebar .side-toggle')).not.toBeNull();
+    el.querySelector('.req-sidebar .side-toggle').click();
+    await flush();
+    expect(el.querySelector('.req-sidebar.collapsed .side-rail')).not.toBeNull();
+    expect(el.querySelector('.req-sidebar .request-row')).toBeNull();
+    expect(el.querySelectorAll('.side-rail .rail-item').length).toBe(1);
+    expect(el.querySelector('.rail-item.current')).not.toBeNull();
+    expect(localStorage.getItem('ai:sidebar:v1')).toBe('collapsed');
+    // the conversation pane stays
+    expect(el.textContent).toContain('依頼です');
+    // rail "＋" opens a new request, rail item reopens a conversation
+    el.querySelector('.rail-new').click();
+    await flush();
+    expect(el.querySelector('.thread-title')?.textContent).toContain('新しい依頼');
+    el.querySelector('.rail-item').click();
+    await flush();
+    expect(el.textContent).toContain('依頼です');
+    el.querySelector('.side-rail .rail-btn[aria-label="一覧を開く"]').click();
+    await flush();
+    expect(el.querySelector('.req-sidebar .request-row')).not.toBeNull();
+    expect(localStorage.getItem('ai:sidebar:v1')).toBe('open');
+  });
+});

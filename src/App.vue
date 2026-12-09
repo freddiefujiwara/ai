@@ -99,6 +99,19 @@ if (wideMql) {
 }
 const view = ref(initialView()); // 'list' | 'thread' | 'translate'
 const requests = ref([]);
+// PC幅のサイドバーの開閉 (アイコンだけに縮められる)。端末の好みとして覚える。
+const SIDEBAR_KEY = 'ai:sidebar:v1';
+function loadSidebarCollapsed() {
+  try { return localStorage.getItem(SIDEBAR_KEY) === 'collapsed'; } catch { return false; }
+}
+const sidebarCollapsed = ref(loadSidebarCollapsed());
+function toggleSidebar() {
+  sidebarCollapsed.value = !sidebarCollapsed.value;
+  try { localStorage.setItem(SIDEBAR_KEY, sidebarCollapsed.value ? 'collapsed' : 'open'); } catch { /* 保存できなくても開閉自体は使える */ }
+}
+function railInitial(r) {
+  return Array.from(displayTitle(r).trim())[0] || '・';
+}
 const listQuery = ref(''); // サイドバー/一覧の絞り込み (端末内のみ)
 
 const listLoading = ref(false);
@@ -1928,9 +1941,26 @@ onBeforeUnmount(() => {
 
 
     <div v-else class="requests-layout" :class="{ 'two-pane': twoPane }">
-      <aside v-if="view === 'list' || twoPane" class="req-sidebar" aria-label="依頼の一覧">
+      <aside v-if="view === 'list' || twoPane" class="req-sidebar" :class="{ collapsed: twoPane && sidebarCollapsed }" aria-label="依頼の一覧">
+        <div v-if="twoPane && sidebarCollapsed" class="side-rail">
+          <button class="rail-btn" type="button" aria-label="一覧を開く" title="一覧を開く" @click="toggleSidebar">»</button>
+          <button class="rail-btn rail-new" type="button" aria-label="新しい依頼" title="新しい依頼" @click="goNewRequest">＋</button>
+          <button
+            v-for="r in filteredRequests"
+            :key="r.id"
+            class="rail-item"
+            :class="{ current: view === 'thread' && r.id === currentId }"
+            type="button"
+            :title="displayTitle(r)"
+            :aria-label="displayTitle(r)"
+            :aria-current="view === 'thread' && r.id === currentId ? 'true' : null"
+            @click="openThread(r.id)"
+          >{{ railInitial(r) }}<span v-if="unreadIdSet.has(r.id)" class="unread-dot rail-dot"></span></button>
+        </div>
+        <template v-else>
       <p v-if="listError" class="error">{{ listError }}</p>
       <div v-if="twoPane" class="side-head">
+        <button class="rail-btn side-toggle" type="button" aria-label="一覧を閉じる" title="一覧を閉じる" @click="toggleSidebar">«</button>
         <span class="side-title">依頼</span>
         <span v-if="unreadCount > 0" class="unread-pill">未読 {{ unreadCount }}</span>
         <button class="ghost nav-refresh side-refresh" type="button" :disabled="sidebarRefreshing" @click="onSidebarRefresh">{{ sidebarRefreshing ? '更新中…' : '更新' }}</button>
@@ -1985,7 +2015,8 @@ onBeforeUnmount(() => {
         </li>
         </template>
       </ul>
-          </aside>
+            </template>
+      </aside>
       <div v-if="view === 'thread'" class="req-pane">
     <div class="thread-screen">
       <div class="thread-head">
