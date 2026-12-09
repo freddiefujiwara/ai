@@ -17,6 +17,14 @@ function fakeStorage() {
 const PROD = {};
 const STAGING = { VITE_STAGING: '1' };
 
+describe('会話ごとの下書き', () => {
+  it('convDrafts だけでも退避され、空の文は捨てて取り出せる', () => {
+    const storage = fakeStorage();
+    saveDrafts({ translateInput: '', draft: '', convDrafts: { c1: 'A', c2: '', __new__: '新規' } }, storage, PROD);
+    expect(takeDrafts(storage, PROD).convDrafts).toEqual({ c1: 'A', __new__: '新規' });
+  });
+});
+
 describe('draftKey', () => {
   it('本番とステージングでキーを分ける', () => {
     expect(draftKey(PROD)).toBe('ai:draft:v1');
@@ -35,6 +43,7 @@ describe('saveDrafts / takeDrafts', () => {
     expect(takeDrafts(storage, PROD)).toEqual({
       translateInput: '翻訳したい文',
       draft: '会話への入力',
+      convDrafts: {},
       path: '/ai/translate/auto-en',
     });
   });
