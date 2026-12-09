@@ -4,6 +4,7 @@ import { GOOGLE_CLIENT_ID, API_URL } from './config.js';
 import { loadSession, saveSession, clearSession } from './lib/session.js';
 import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, rename, deleteRequest, uploadImage, uploadVideo } from './lib/api.js';
 import { createGroqDirectClient } from './lib/groq-direct.js';
+import { waitStatus } from './lib/waitStatus.js';
 import { normalizeRequests, mergeMessages, threadTitle, statusLabel, shouldPoll, formatDateTime, displayTitle, normalizeEngine, engineLabel } from './lib/chat.js';
 import { loadEnginePref, saveEnginePref } from './lib/engine.js';
 import { GROQ_MODELS, loadGroqModelPref, saveGroqModelPref } from './lib/model.js';
@@ -661,6 +662,31 @@ const title = computed(() => {
   return threadTitle(forTitle, currentRequest.value?.created_at);
 });
 const isPending = computed(() => shouldPoll(currentStatus.value));
+
+// 返信待ちの表示 (一覧のカードと会話画面で共通)。経過時間は30秒ごとに
+// 更新する。失敗は、この画面で送信に失敗した会話 (会話ID or 新規) の印。
+const nowMs = ref(Date.now());
+let nowTimer = null;
+const sendFailed = ref({});
+function waitChip(r) {
+  return waitStatus({
+    status: r.status,
+    since: r.last_activity_at || r.created_at,
+    now: nowMs.value,
+    failed: !!sendFailed.value[r.id],
+  });
+}
+const threadWaitChip = computed(() => {
+  if (!currentId.value || !currentStatus.value) return null;
+  const outs = messages.value.filter((m) => m.direction === 'out' && m.at);
+  const since = outs.length ? outs[outs.length - 1].at : (currentRequest.value?.last_activity_at || '');
+  return waitStatus({
+    status: currentStatus.value,
+    since,
+    now: nowMs.value,
+    failed: !!sendFailed.value[currentId.value],
+  });
+});
 // 返信 (受信側) だけ Markdown として描くための HTML を用意する。
 // 送信文は従来どおりプレーンテキストのまま (html は null) で、
 // 翻訳依頼の送信文は指示を取り除いて原文だけを表示する。
@@ -1779,6 +1805,7 @@ async function send() {
   const sentAtts = attachments.value;
   sending.value = true;
   threadError.value = '';
+  if (sendFailed.value[sendKey]) delete sendFailed.value[sendKey];
   // 送信を始めた時点で、入力欄と添付プレビューをその場で空にする
   // (サーバーの応答を待たない)。送った文は仮表示 (showOptimisticOut)
   // ですぐ会話へ出る。応答が返るまで入力欄に文と添付が残っていると
@@ -1845,6 +1872,7 @@ async function send() {
     void refreshThread({ replace: true });
   } catch (e) {
     dropOptimisticOut();
+    sendFailed.value[sendKey] = true;
     // 送信できなかったので、文と添付を下書きへ戻す (送った会話が今
     // 開いていれば入力欄にも反映する)。既に別の文が入っていれば
     // 上書きしない。
@@ -2055,6 +2083,7 @@ function onAttachmentError(e) {
 }
 
 onMounted(async () => {
+  nowTimer = setInterval(() => { nowMs.value = Date.now(); }, 30_000);
   window.addEventListener('scroll', updateAtLatest, { passive: true });
   window.addEventListener('touchstart', onTouchStart, { passive: true });
   window.addEventListener('touchend', onTouchEnd, { passive: true });
@@ -2103,6 +2132,8 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  if (nowTimer) clearInterval(nowTimer);
+  nowTimer = null;
   window.removeEventListener('scroll', updateAtLatest);
   window.removeEventListener('touchstart', onTouchStart);
   window.removeEventListener('touchend', onTouchEnd);
@@ -2351,7 +2382,7 @@ onBeforeUnmount(() => {
               <span class="req-main">
                 <span class="req-title">{{ displayTitle(row.r) }}</span>
                 <span class="req-sub">
-                  <span class="status-chip" :class="row.r.status">{{ statusLabel(row.r.status) }}</span>
+                  <span class="status-chip" :class="waitChip(row.r).kind">{{ waitChip(row.r).label }}</span>
                   <span class="engine-chip" :class="row.r.engine">{{ engineLabel(row.r.engine) }}</span>
                   <span>{{ formatDateTime(row.r.created_at) }}</span>
                   <span class="req-meta">往復 {{ row.r.round }}</span>
@@ -2380,6 +2411,7 @@ onBeforeUnmount(() => {
       <div class="thread-head">
         <span class="thread-title">{{ currentId ? title : '新しい依頼' }}</span>
         <span v-if="currentId" class="engine-chip" :class="currentEngine">{{ engineLabel(currentEngine) }}</span>
+        <span v-if="threadWaitChip" class="status-chip thread-status" :class="threadWaitChip.kind">{{ threadWaitChip.label }}</span>
       </div>
       <div v-if="currentId && (editingTitle || confirmDeleteId === currentId)" class="thread-actions">
         <template v-if="editingTitle">

@@ -648,6 +648,11 @@ button.ghost.active {
   color: var(--error);
 }
 
+.status-chip.failed {
+  background: var(--error);
+  color: #fff;
+}
+
 .engine-chip {
   font-size: 0.78rem;
   font-weight: 700;
@@ -708,6 +713,7 @@ button.ghost.active {
   display: flex;
   align-items: center;
   gap: 10px;
+  flex-wrap: wrap;
   margin-bottom: 14px;
 }
 
