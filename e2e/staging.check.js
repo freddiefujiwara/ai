@@ -1606,6 +1606,7 @@ test("ai staging temporary access link: exchange, hash removal and issuing", asy
   });
   await page.goto("/ai/staging/");
   await expect(page.locator(".share-link-title")).toHaveText("一時アクセスリンク");
+  await page.locator(".share-link-title").click(); // 折りたたみを開く
   await page.getByRole("button", { name: "1か月間有効なURLを発行" }).click();
   await expect(page.getByText("新しいリンクを発行すると、いまのリンクは使えなくなります。発行しますか？")).toBeVisible();
   await page.getByRole("button", { name: "発行する" }).click();

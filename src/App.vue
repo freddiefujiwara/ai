@@ -2,8 +2,9 @@
 import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
 import { GOOGLE_CLIENT_ID, API_URL } from './config.js';
 import { loadSession, saveSession, clearSession } from './lib/session.js';
-import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, rename, deleteRequest, uploadImage, uploadVideo } from './lib/api.js';
+import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, rename, markRead, deleteRequest, uploadImage, uploadVideo } from './lib/api.js';
 import { createGroqDirectClient } from './lib/groq-direct.js';
+import { tabTitle } from './lib/tabTitle.js';
 import { sendErrorReason } from './lib/sendError.js';
 import { waitStatus } from './lib/waitStatus.js';
 import { normalizeRequests, mergeMessages, threadTitle, statusLabel, shouldPoll, formatDateTime, displayTitle, normalizeEngine, engineLabel } from './lib/chat.js';
@@ -485,6 +486,7 @@ const savingTitle = ref(false);
 let pollTimer = null;
 // 詳細の取得 (result) が応答待ちの間は、ポーリングから次の取得を
 // 重ねて呼ばない。応答が遅いと取得が積み重なって遅くなるため。
+const readReported = new Set();
 let threadFetchesInFlight = 0;
 let pollIntervalMs = 0;
 // 会話のポーリング間隔: 返信待ち (pending) は5秒、タイムアウト後は
@@ -506,6 +508,9 @@ let listHiddenAt = 0;
 const seenMap = ref(null);
 const unreadIdSet = computed(() => new Set(unreadIds(requests.value, seenMap.value || {})));
 const unreadCount = computed(() => unreadIdSet.value.size);
+// 未読の返信があるあいだ、タブ名を「(n) AI｜…」にする (通知は出さない)。
+const baseDocTitle = document.title;
+watch(unreadCount, (n) => { document.title = tabTitle(baseDocTitle, n); }, { immediate: true });
 // 起動時のURLに会話IDがあり、まだログインしていない場合に保持し、
 // ログイン完了後にその会話を開くための置き場。URLの画面・選択
 // 状態も同じく保持し、ログイン完了後に反映する。
@@ -1046,15 +1051,24 @@ const filteredRequests = computed(() => {
   if (!q) return requests.value;
   return requests.value.filter((r) => `${displayTitle(r)} ${r.preview || ''}`.toLowerCase().includes(q));
 });
+// 日付グループの折りたたみ (ラベルを押して開閉。検索中は全部開く)。
+const collapsedGroups = ref(new Set());
+function toggleGroup(label) {
+  const next = new Set(collapsedGroups.value);
+  if (next.has(label)) next.delete(label); else next.add(label);
+  collapsedGroups.value = next;
+}
 const listRows = computed(() => {
   const rows = [];
   let last = '';
+  const searching = listQuery.value.trim() !== '';
   for (const r of filteredRequests.value) {
     const label = dateGroupLabel(r.last_activity_at || r.created_at);
     if (label !== last) {
-      rows.push({ type: 'label', key: `label-${label}`, label });
+      rows.push({ type: 'label', key: `label-${label}`, label, collapsed: !searching && collapsedGroups.value.has(label) });
       last = label;
     }
+    if (!searching && collapsedGroups.value.has(label)) continue;
     rows.push({ type: 'item', key: r.id, r });
   }
   return rows;
@@ -1389,6 +1403,15 @@ async function refreshThread({ replace = false, fast = false } = {}) {
     if (data.status === 'replied') {
       seenMap.value = markSeen(seenMap.value || {}, currentId.value, data.round);
       saveSeen(seenMap.value);
+      // サーバーにも既読を伝える (RSS は未読の Instinct の返信だけ出す)。
+      // 返信の回ごとに1回だけ。失敗しても画面には影響させない。
+      if (currentEngine.value === 'instinct') {
+        const key = targetId + ':' + data.round;
+        if (!readReported.has(key)) {
+          readReported.add(key);
+          markRead(session.value.token, targetId).catch(() => { readReported.delete(key); });
+        }
+      }
     }
     cacheThread(targetId, {
       messages: messages.value, status: data.status, title: currentTitle.value, engine: currentEngine.value,
@@ -2166,6 +2189,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  document.title = baseDocTitle;
   if (nowTimer) clearInterval(nowTimer);
   nowTimer = null;
   window.removeEventListener('scroll', updateAtLatest);
@@ -2401,7 +2425,7 @@ onBeforeUnmount(() => {
       <p v-else-if="filteredRequests.length === 0" class="meta">該当する依頼がありません。</p>
       <ul v-else class="request-list">
         <template v-for="row in listRows" :key="row.key">
-        <li v-if="row.type === 'label'" class="list-group-label">{{ row.label }}</li>
+        <li v-if="row.type === 'label'" class="list-group-label"><button type="button" class="group-toggle" :aria-expanded="!row.collapsed" @click="toggleGroup(row.label)">{{ row.collapsed ? '▸' : '▾' }} {{ row.label }}</button></li>
         <li v-else class="request-item" :class="{ current: sideStyled && view === 'thread' && row.r.id === currentId }">
           <div v-if="confirmDeleteId === row.r.id" class="delete-confirm">
             <p>この会話を削除しますか？メッセージもすべて削除されます。</p>
@@ -2598,8 +2622,8 @@ onBeforeUnmount(() => {
       <div class="foot-links">
         <a href="https://freddiefujiwara.com/" target="_blank" rel="noopener">トップ <span class="arr">↗</span></a>
       </div>
-      <section v-if="session && session.role === 'owner'" class="share-link-box panel">
-        <h2 class="share-link-title">一時アクセスリンク</h2>
+      <details v-if="session && session.role === 'owner'" class="share-link-box panel">
+        <summary class="share-link-title">一時アクセスリンク</summary>
         <p class="share-link-desc">ログイン不要で1か月間このページを使えるURLを発行します。新しいURLを発行すると、前のURLは無効になります。この画面を閉じると発行したURLは再表示できません。</p>
         <p v-if="issuedShareLink && issuedShareLinkExpiresAt" class="share-link-status">有効なリンクがあります（{{ formatDateTime(issuedShareLinkExpiresAt) }} まで）。</p>
         <div v-if="confirmIssueShareLink" class="delete-confirm share-link-confirm">
@@ -2629,7 +2653,7 @@ onBeforeUnmount(() => {
           <p class="share-link-note">この URL を表示できるのは発行直後だけです（サーバーには控えがありません）。必要な場合は今のうちにコピーして控えてください。</p>
         </div>
         <p v-if="shareLinkError" class="error" role="status">{{ shareLinkError }}</p>
-      </section>
+      </details>
       <p class="copy">© {{ year }} freddiefujiwara.com</p>
     </footer>
   </main>

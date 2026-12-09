@@ -270,7 +270,7 @@ describe('muse-like interactions', () => {
     await flush();
     el.querySelector('.nav-menu')?.click();
     await flush();
-    const labels = [...el.querySelectorAll('.list-group-label')].map((l) => l.textContent);
+    const labels = [...el.querySelectorAll('.list-group-label')].map((l) => l.textContent.replace(/^[▾▸]\s*/, ''));
     expect(labels).toEqual(['今日', 'それ以前']);
     const input = el.querySelector('.list-search');
     input.value = '古い';
