@@ -241,6 +241,7 @@ let translatePollMs = 5000;
 // 返すため、ここでは翻訳だけを別に持つ。
 const translateHistory = ref([]);
 const translateHistoryLoading = ref(false);
+const translateHistoryLoadedOnce = ref(false); // 初回成功前は空表示しない
 const translateHistoryError = ref('');
 // 翻訳履歴側の削除済みIDの墓標 (一覧側の deletedIds と同じ仕組み)。
 // 削除前に始まった履歴の再取得が古い応答で完了しても、消した
@@ -299,6 +300,9 @@ const canAttach = computed(() => effectiveEngine.value !== 'groq');
 const attachmentsUploading = computed(() => attachments.value.some((a) => a.uploading));
 const attachError = ref('');
 const attachInputEl = ref(null);
+const composerTextareaEl = ref(null);
+watch(draft, () => { void nextTick(resizeComposer); });
+watch([view, currentId], () => { void nextTick(resizeComposer); });
 
 async function addAttachmentFiles(files) {
   if (!session.value) return;
@@ -669,6 +673,7 @@ async function applyScreenRoute(route, { reloadList = true } = {}) {
     view.value = 'translate';
     applyTranslateRoute(route);
     loadTranslateHistory();
+    scrollScreenToTop();
   }
 }
 
@@ -1562,6 +1567,7 @@ function openNew() {
   editingTitle.value = false;
   confirmDeleteId.value = null;
   view.value = 'thread';
+  scrollScreenToTop();
 }
 
 // After the initial load of a thread, land on the latest message
@@ -1595,6 +1601,24 @@ function updateAtLatest() {
   }
   const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
   atLatest.value = window.scrollY >= Math.min(latestTop(), maxScroll) - 200;
+}
+
+// 画面遷移では前の画面のスクロール位置を持ち越さない。
+function scrollScreenToTop() {
+  void nextTick(() => {
+    if (typeof window !== 'undefined' && window.scrollTo) window.scrollTo({ top: 0, behavior: 'auto' });
+  });
+}
+
+// 入力欄は内容に合わせて伸ばし、上限を超えた分だけ内部スクロールにする。
+function resizeComposer() {
+  const el = composerTextareaEl.value;
+  if (!el || typeof el.scrollHeight !== 'number') return;
+  el.style.height = 'auto';
+  if (!el.scrollHeight) { el.style.height = ''; return; }
+  const max = Math.min(200, Math.round((window.innerHeight || 600) * 0.4));
+  el.style.height = `${Math.min(el.scrollHeight, max)}px`;
+  el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden';
 }
 
 async function scrollToLatest() {
@@ -1894,6 +1918,7 @@ function openTranslate() {
   // 追随させる。
   if (!modelExplicit.value) autoTranslateModel();
   loadTranslateHistory();
+  scrollScreenToTop();
 }
 
 // 原文⇄訳先の入れ替え。原文側が自動判定のときは、検出できた言語
@@ -1930,7 +1955,7 @@ function buildHistoryEntry(item, data) {
   const msgs = data && Array.isArray(data.messages) ? data.messages : [];
   const out = msgs.find((m) => m.direction === 'out');
   const ins = msgs.filter((m) => m.direction === 'in');
-  const parsed = parseTranslateRequest(out ? out.text : item.preview);
+  const parsed = parseTranslateRequest(out ? out.text : '') || parseTranslateRequest(item.preview);
   if (!parsed) return null;
   return {
     id: item.id,
@@ -1966,9 +1991,12 @@ async function loadTranslateHistory() {
         visible = server.filter((r) => !deletedHistoryIds.value.has(r.id));
       }
       // 全削除の対象は、表示行 (最大20件) ではなく翻訳の全件。
-      translateAllIds.value = visible
-        .filter((r) => isTranslateRequest(r.preview))
-        .map((r) => r.id);
+      // 一時的に空・部分的な一覧が返っても、既知の対象を落とさない
+      // (削除済みは墓標で除く。再読み込みでサーバーと再同期する)。
+      translateAllIds.value = [...new Set([
+        ...translateAllIds.value,
+        ...visible.filter((r) => isTranslateRequest(r.preview)).map((r) => r.id),
+      ])].filter((id) => !deletedHistoryIds.value.has(id));
       const items = visible
         .filter((r) => isTranslateRequest(r.preview))
         .slice(0, TRANSLATE_HISTORY_LIMIT);
@@ -1981,7 +2009,18 @@ async function loadTranslateHistory() {
         }
         return buildHistoryEntry(item, detail);
       }));
-      translateHistory.value = entries.filter(Boolean);
+      // 空・部分的な応答で既存の履歴を消さない。新しい行を優先して
+      // 既知の行と統合し、削除済み (墓標) だけを除く。
+      const byId = new Map(
+        translateHistory.value
+          .filter((h) => !deletedHistoryIds.value.has(h.id))
+          .map((h) => [h.id, h]),
+      );
+      for (const entry of entries.filter(Boolean)) byId.set(entry.id, entry);
+      translateHistory.value = [...byId.values()]
+        .sort((a, b) => (Date.parse(b.created_at || '') || 0) - (Date.parse(a.created_at || '') || 0))
+        .slice(0, TRANSLATE_HISTORY_LIMIT);
+      translateHistoryLoadedOnce.value = true;
     } catch (e) {
       handleAuthFailure(e);
     } finally {
@@ -2724,7 +2763,7 @@ onBeforeUnmount(() => {
           <option v-for="l in TRANSLATE_LANGS" :key="l.value" :value="l.value">{{ l.label }}</option>
         </select>
       </div>
-      <p v-if="translateSource === TRANSLATE_SOURCE_AUTO && detectedLang" class="translate-detected">検出：{{ translateLangLabel(detectedLang) }}</p>
+      <p class="translate-detected" :class="{ 'is-empty': !(translateSource === TRANSLATE_SOURCE_AUTO && detectedLang) }" :aria-hidden="translateSource === TRANSLATE_SOURCE_AUTO && detectedLang ? null : 'true'">{{ translateSource === TRANSLATE_SOURCE_AUTO && detectedLang ? `検出：${translateLangLabel(detectedLang)}` : '\u00a0' }}</p>
       <div class="translate-panes">
         <textarea
           v-model="translateInput"
@@ -2737,6 +2776,7 @@ onBeforeUnmount(() => {
           <p v-if="translateStatus === 'pending'" class="meta"><span class="spinner"></span>翻訳中…</p>
           <p v-else-if="translateStatus === 'timeout'" class="error">10分経っても返信がありませんでした。もう一度お試しください。</p>
           <p v-else-if="translateStatus === 'error'" class="error">翻訳できませんでした。もう一度お試しください。</p>
+          <p v-else-if="!translateOutput" class="meta translate-output-placeholder">訳文がここに表示されます</p>
           <template v-else>{{ translateOutput }}</template>
         </div>
       </div>
@@ -2748,7 +2788,7 @@ onBeforeUnmount(() => {
           @click="runTranslate"
         >{{ translateStatus === 'pending' ? '翻訳中…' : '翻訳する' }}</button>
       </div>
-      <section class="translate-history">
+      <section class="translate-history" :aria-busy="translateHistoryLoading">
         <div class="translate-history-head">
           <h2 class="translate-history-title">翻訳履歴</h2>
           <button v-if="translateHistory.length > 0 && confirmDeleteAllKind !== 'translate'" class="danger-btn" type="button" @click="askDeleteAll('translate')">全削除</button>
@@ -2761,9 +2801,14 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <p v-if="translateHistoryError" class="error">{{ translateHistoryError }}</p>
-        <p v-if="translateHistoryLoading && translateHistory.length === 0" class="meta"><span class="spinner"></span>読み込んでいます…</p>
-        <p v-else-if="translateHistory.length === 0" class="meta">まだ翻訳履歴がありません。</p>
-        <ul v-else class="translate-history-list">
+        <div v-if="!translateHistoryLoadedOnce && !translateHistoryError" class="meta history-loading" role="status" aria-busy="true">
+          <p class="loading-line"><span class="spinner"></span>読み込んでいます…</p>
+          <div class="skeleton-cards" aria-hidden="true">
+            <div v-for="n in 2" :key="n" class="skeleton-card"><span class="skeleton-bar skeleton-title"></span><span class="skeleton-bar skeleton-short"></span></div>
+          </div>
+        </div>
+        <p v-else-if="translateHistoryLoadedOnce && translateHistory.length === 0" class="meta">まだ翻訳履歴がありません。</p>
+        <ul v-else-if="translateHistory.length > 0" class="translate-history-list" :aria-busy="translateHistoryLoading">
           <li v-for="h in translateHistory" :key="h.id" class="translate-history-item">
             <div v-if="confirmDeleteId === h.id" class="delete-confirm">
               <p>この会話を削除しますか？メッセージもすべて削除されます。</p>
@@ -3017,7 +3062,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <p v-if="attachError" class="error attach-error" role="status">{{ attachError }}</p>
-        <textarea v-model="draft" rows="3" :placeholder="composerPlaceholder" :disabled="sending || threadLoading" @keydown="onComposerKeydown" @paste="onComposerPaste"></textarea>
+        <textarea ref="composerTextareaEl" v-model="draft" rows="2" :placeholder="composerPlaceholder" :disabled="sending || threadLoading" @input="resizeComposer" @keydown="onComposerKeydown" @paste="onComposerPaste"></textarea>
         <div class="composer-actions">
           <button
             v-if="canAttach"

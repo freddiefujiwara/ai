@@ -120,7 +120,7 @@ describe('translate panel', () => {
     expect(target.value).toBe('en');
     expect(el.querySelector('.translate-input')).not.toBeNull();
     expect(el.querySelector('.translate-output')).not.toBeNull();
-    expect(el.querySelector('.translate-detected')).toBeNull();
+    expect(el.querySelector('.translate-detected')?.classList.contains('is-empty')).toBe(true);
 
     // The panel's engine defaults to Groq (unlike the chat side).
     const options = [...el.querySelectorAll('.engine-option')];
