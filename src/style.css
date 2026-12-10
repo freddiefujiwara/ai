@@ -2231,3 +2231,111 @@ a:focus-visible {
     padding-left: 14px;
   }
 }
+
+/* ---- muse.ai の操作感 (UX) ----
+   1) 入力欄は 1 行に [添付] [入力] [送信 (丸い↑)] を並べ、入力が増えると
+      上に伸びてもボタンは下端に残る。Enter 送信の切替などの補助表示は
+      その下の行に小さく置く。
+   2) 吹き出しの「引用して返信」「コピー」はホバー/フォーカス時だけ出す
+      (タッチ端末では常時表示)。いずれも DOM・文言は変えない。 */
+.composer {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  align-items: end;
+  column-gap: 8px;
+  row-gap: 2px;
+}
+
+.composer > * {
+  grid-column: 1 / -1;
+}
+
+.composer > textarea {
+  grid-column: 2;
+  grid-row: 3;
+}
+
+.composer > .attach-preview {
+  grid-row: 1;
+}
+
+.composer > .attach-error {
+  grid-row: 2;
+}
+
+.composer-actions {
+  display: contents;
+}
+
+.composer-actions > .attach-btn {
+  grid-column: 1;
+  grid-row: 3;
+  align-self: end;
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  min-width: 36px;
+  padding: 0;
+  border-radius: 999px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 3px;
+}
+
+.composer-actions > .primary-btn[type="submit"] {
+  grid-column: 3;
+  grid-row: 3;
+  align-self: end;
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
+  padding: 0;
+  margin-bottom: 3px;
+  font-size: 0;
+  line-height: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.composer-actions > .primary-btn[type="submit"]::before {
+  content: "↑";
+  font-size: 20px;
+  line-height: 1;
+  font-weight: 700;
+}
+
+.composer-actions > .enter-toggle {
+  grid-column: 2;
+  grid-row: 4;
+  justify-self: start;
+  font-size: 12px;
+}
+
+.composer-actions > .enter-hint {
+  grid-column: 3;
+  grid-row: 4;
+  justify-self: end;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.composer-actions > .draft-count {
+  grid-column: 1 / -1;
+  grid-row: 5;
+  justify-self: end;
+}
+
+@media (hover: hover) {
+  .bubble .bubble-actions {
+    opacity: 0;
+    transition: opacity 0.15s ease;
+  }
+
+  .bubble:hover .bubble-actions,
+  .bubble:focus-within .bubble-actions {
+    opacity: 1;
+  }
+}
