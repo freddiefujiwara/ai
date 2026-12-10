@@ -2439,3 +2439,39 @@ a:focus-visible {
     transition: none;
   }
 }
+
+/* ---- iPhone / タッチ端末向けの補正 ----
+   - iOS Safari は 16px 未満の入力欄にフォーカスすると画面を勝手に拡大
+     するため、タッチ端末では入力欄を 16px にする。
+
+     (ピル型にしたときに env(safe-area-inset-bottom) を落としていた)。
+   - 押す場所は 40px 以上にそろえる。 */
+@media (pointer: coarse) {
+  .composer textarea,
+  .list-search {
+    font-size: 16px;
+  }
+
+  .composer-actions > .attach-btn,
+  .composer-actions > .primary-btn[type="submit"] {
+    width: 40px;
+    height: 40px;
+    min-width: 40px;
+    min-height: 40px;
+  }
+
+  .composer {
+    grid-template-columns: 40px minmax(0, 1fr) auto;
+    column-gap: 4px;
+  }
+
+  .composer-actions > .attach-btn {
+    font-size: 20px;
+  }
+
+  .request-row,
+  .bubble-actions button {
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
