@@ -1999,6 +1999,26 @@ a:focus-visible {
   min-height: 36px;
 }
 
+/* 会話メーター: タイトル行の下に小さく常時表示する。場所を確保して
+   後から入っても下がずれないようにする。文脈が上限の70%を超えたら
+   色を変える (自動で止めはしない)。 */
+.thread-meter {
+  flex-basis: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  min-height: 1.5em;
+  font-size: 0.78rem;
+  line-height: 1.5;
+  color: var(--muted-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.thread-meter.warn {
+  color: var(--error);
+  font-weight: 700;
+}
+
 .thread-title {
   line-height: 1.4;
 }
