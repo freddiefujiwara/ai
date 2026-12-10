@@ -1,4 +1,4 @@
-// 添付画像のUI: 📎ボタン、プレビュー、送信時の attachments、
+// 添付画像のUI: ＋ボタン、プレビュー、送信時の attachments、
 // 会話ごとの保持と Groq での非表示。全てダミーデータ。
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createApp } from 'vue';
@@ -169,10 +169,13 @@ async function openRow(i) {
 }
 
 describe('attachments UI', () => {
-  it('shows the 📎 button for Muse/Instinct and hides it for Groq', async () => {
+  it('shows the + attach button for Muse/Instinct and hides it for Groq', async () => {
     await mount();
     await openNewRequest();
     expect(el.querySelector('.attach-btn')).toBeTruthy();
+    expect(el.querySelector('.attach-btn .attach-icon')).toBeTruthy();
+    expect(el.querySelector('.attach-btn').textContent.trim()).toBe('');
+    expect(el.querySelector('.attach-btn').getAttribute('aria-label')).toBe('画像や動画を添付');
     const groq = [...el.querySelectorAll('.engine-option')].find((b) => b.textContent.includes('Groq'));
     groq.click();
     await flush();
