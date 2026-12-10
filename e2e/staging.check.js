@@ -1804,3 +1804,101 @@ test("ai staging to-latest button stays above the composer at phone width", asyn
   expect(lastBox).not.toBeNull();
   expect(lastBox.y).toBeLessThan(320);
 });
+
+// local-first: 本物のブラウザ (本物の IndexedDB) で、リロード後に
+// サーバーの応答を待たずに保存済みの内容が出ること。jsdom のテストでは
+// localDb をメモリのモックに差し替えているので、IndexedDB への保存と
+// 読み出し (別ページ読み込みをまたぐ永続化) はここでだけ確かめられる。
+// 2回目以降のロードでは一覧 (list) と会話 (result) の API を保留し、
+// 表示が端末の保存分だけから出ていることを見る。全てダミーデータ。
+test("ai staging local-first: reload shows stored thread and list without waiting for the server", async ({ page }) => {
+  const requests = [
+    {
+      id: "lf-1", status: "replied", round: 1,
+      created_at: "2026-11-25T01:00:00.000Z", last_activity_at: "2026-11-25T01:05:00.000Z",
+      title: "保存確認用の会話", preview: "保存確認のプレビュー",
+    },
+  ];
+  let holdServer = false;
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "ai:session:v1:staging",
+      JSON.stringify({ token: "e2e-dummy-session", role: "owner", expiresAt: "2999-01-01T00:00:00.000Z" }),
+    );
+  });
+  await page.route(/script\.google\.com\/macros\//, async (route) => {
+    const req = route.request();
+    const url = new URL(req.url());
+    let action = url.searchParams.get("action");
+    if (req.method() === "POST") {
+      try {
+        action = JSON.parse(req.postData() || "{}").action;
+      } catch {
+        // keep the GET-derived action
+      }
+    }
+    // 保留中はサーバーが極端に遅い状況を再現する (応答を返さない)。
+    if (holdServer && (action === "list" || action === "result")) return;
+    const json = (obj) =>
+      route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(obj) });
+    if (action === "list") return json({ ok: true, requests });
+    if (action === "result") {
+      const r = requests.find((x) => x.id === url.searchParams.get("id"));
+      if (!r) return json({ ok: false, error: "request not found" });
+      return json({
+        ok: true, id: r.id, status: r.status, round: r.round, title: r.title,
+        created_at: r.created_at, last_activity_at: r.last_activity_at,
+        messages: [
+          { round: 1, direction: "out", text: "保存確認の依頼です", at: r.created_at },
+          { round: 1, direction: "in", text: "保存確認の返信です", at: r.last_activity_at },
+        ],
+      });
+    }
+    return json({ ok: false, error: "unknown action" });
+  });
+
+  // 1回目: 通常どおり開いて、会話と一覧を端末へ保存させる。
+  await page.goto("/ai/staging/");
+  await openRequests(page);
+  await page
+    .locator(".request-item", { hasText: "保存確認用の会話" })
+    .locator(".request-row")
+    .click();
+  await expect(page.getByText("保存確認の返信です")).toBeVisible();
+  // 保存は裏で非同期に走るので、IndexedDB に入るまで待つ。
+  await expect
+    .poll(async () => page.evaluate(() => new Promise((resolve) => {
+      const open = indexedDB.open("ai:db:v1:staging");
+      open.onerror = () => resolve("error");
+      open.onsuccess = () => {
+        const db = open.result;
+        try {
+          const tx = db.transaction(["threads", "meta"], "readonly");
+          const t = tx.objectStore("threads").get("lf-1");
+          const l = tx.objectStore("meta").get("listV1");
+          tx.oncomplete = () => {
+            db.close();
+            resolve(`${t.result ? "thread" : "-"}:${l.result ? "list" : "-"}`);
+          };
+        } catch {
+          db.close();
+          resolve("no-store");
+        }
+      };
+    })), { timeout: 10000 })
+    .toBe("thread:list");
+
+  // 2回目: サーバーが応答しない状態で会話URLをリロードする。
+  holdServer = true;
+  await page.reload();
+  // 翻訳画面を挟まず、保存済みの会話が (読み込み表示なしで) 出る。
+  await expect(page.getByText("保存確認の返信です")).toBeVisible({ timeout: 5000 });
+  await expect(page.locator(".translate-head")).toHaveCount(0);
+  await expect(page.locator(".thread-loading")).toHaveCount(0);
+  await expect(page).toHaveURL(/\/ai\/staging\/lf-1\/muse$/);
+
+  // 一覧もサーバーの応答を待たずに保存分から出る。
+  await page.goto("/ai/staging/");
+  await openRequests(page);
+  await expect(page.locator(".request-item", { hasText: "保存確認用の会話" })).toBeVisible({ timeout: 5000 });
+});
