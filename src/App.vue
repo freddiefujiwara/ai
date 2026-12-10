@@ -1449,12 +1449,39 @@ const twoPane = computed(() => isWide.value && view.value !== 'translate');
 // サイドバー表示 (PC) かドロワー (スマホ) か。一覧の中身の見せ方が共通。
 const sideStyled = computed(() => twoPane.value || drawerOpen.value);
 // 2ペインのサイドバーの更新: 一覧と、開いている会話をまとめて取り直す。
-const sidebarRefreshing = computed(() => listRefreshing.value || threadRefreshing.value);
+// ヘッダーの更新ボタンと同じく、手動操作だけ結果を知らせる
+// (定期取得・背景更新では表示を変えない)。
+const sidebarRefreshState = ref('idle');
+const sidebarRefreshIcon = computed(() => ({ pending: '…', success: '✓', failure: '!' })[sidebarRefreshState.value] || '⟳');
+const sidebarRefreshAnnouncement = computed(() => ({
+  pending: '更新中…',
+  success: '更新しました',
+  failure: manualRefreshFailed,
+})[sidebarRefreshState.value] || '');
+let sidebarRefreshAttempt = 0;
+let sidebarRefreshTimer;
+
+function resetSidebarRefresh() {
+  sidebarRefreshAttempt += 1;
+  clearTimeout(sidebarRefreshTimer);
+  sidebarRefreshState.value = 'idle';
+}
+watch([view, currentId, session], resetSidebarRefresh);
+
 async function onSidebarRefresh() {
-  if (!session.value) return;
+  if (!session.value || sidebarRefreshState.value === 'pending') return;
+  const id = view.value === 'thread' ? currentId.value : null;
+  resetSidebarRefresh();
+  const attempt = sidebarRefreshAttempt;
+  sidebarRefreshState.value = 'pending';
   const jobs = [refreshListInBackground()];
-  if (view.value === 'thread' && currentId.value) jobs.push(refreshThreadInBackground());
-  await Promise.all(jobs);
+  if (id) jobs.push(refreshThreadInBackground());
+  const [list, thread] = await Promise.allSettled(jobs);
+  if (attempt !== sidebarRefreshAttempt) return;
+  const ok = list.status === 'fulfilled' && list.value === true
+    && (!id || (thread.status === 'fulfilled' && thread.value && thread.value.ok && !isTempId(id)));
+  sidebarRefreshState.value = ok ? 'success' : 'failure';
+  sidebarRefreshTimer = setTimeout(resetSidebarRefresh, ok ? 1800 : 4500);
 }
 
 // ヘッダーのタブの選択状態。タブは「翻訳」「依頼」の2つ。
@@ -2857,6 +2884,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   resetManualRefresh();
+  resetSidebarRefresh();
   if (copiedTimer) clearTimeout(copiedTimer);
   document.title = baseDocTitle;
   if (nowTimer) clearInterval(nowTimer);
@@ -3083,7 +3111,11 @@ onBeforeUnmount(() => {
       <div v-if="sideStyled" class="side-head">
         <span class="side-title">依頼</span>
         <span v-if="unreadCount > 0" class="unread-pill">未読 {{ unreadCount }}</span>
-        <button class="ghost nav-refresh side-refresh" type="button" :disabled="sidebarRefreshing" :aria-label="sidebarRefreshing ? '更新中…' : '更新'" :title="sidebarRefreshing ? '更新中…' : '更新'" @click="onSidebarRefresh"><span class="refresh-icon" :class="{ spinning: sidebarRefreshing }" aria-hidden="true">⟳</span><span class="sr-only">{{ sidebarRefreshing ? '更新中…' : '更新' }}</span></button>
+        <span class="manual-refresh">
+          <button class="ghost nav-refresh side-refresh" type="button" :disabled="sidebarRefreshState === 'pending'" :aria-label="sidebarRefreshState === 'pending' ? '更新中…' : '更新'" :title="sidebarRefreshState === 'pending' ? '更新中…' : '更新'" @click="onSidebarRefresh"><span class="manual-refresh-icon" aria-hidden="true"><span>{{ sidebarRefreshIcon }}</span></span><span class="sr-only">{{ sidebarRefreshState === 'pending' ? '更新中…' : '更新' }}</span></button>
+          <span class="sr-only" role="status">{{ sidebarRefreshAnnouncement }}</span>
+          <span v-if="sidebarRefreshState === 'failure'" class="manual-refresh-error" aria-hidden="true">{{ manualRefreshFailed }}</span>
+        </span>
         <button v-if="twoPane" class="rail-btn side-toggle" type="button" aria-label="一覧を閉じる" title="一覧を閉じる" @click="toggleSidebar">«</button>
         <button v-else class="rail-btn drawer-close" type="button" aria-label="一覧を閉じる" @click="closeDrawer">✕</button>
       </div>

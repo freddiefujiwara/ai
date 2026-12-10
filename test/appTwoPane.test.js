@@ -97,6 +97,62 @@ describe('desktop two-pane layout', () => {
   });
 });
 
+
+describe('sidebar manual refresh feedback', () => {
+  it('shows … while refreshing, ignores extra clicks, then ✓ on success and resets', async () => {
+    await mountWide('/ai/c1/instinct');
+    let release;
+    result.mockImplementationOnce(() => new Promise((r) => { release = () => r({ ok: true, id: 'c1', status: 'replied', round: 1, title: '', messages: [{ round: 1, direction: 'out', text: '依頼です', at: '2026-11-25T01:00:00.000Z' }] }); }));
+    const refresh = el.querySelector('.req-sidebar .side-refresh');
+    const icon = () => refresh.querySelector('.manual-refresh-icon').textContent;
+    const status = () => el.querySelector('.req-sidebar .manual-refresh [role="status"]').textContent;
+    expect(icon()).toBe('⟳');
+    const before = result.mock.calls.length;
+    refresh.click();
+    await flush();
+    expect(refresh.disabled).toBe(true);
+    expect(icon()).toBe('…');
+    expect(refresh.getAttribute('aria-label')).toBe('更新中…');
+    expect(status()).toBe('更新中…');
+    refresh.click();
+    expect(result.mock.calls.length).toBe(before + 1);
+    release();
+    await flush();
+    expect(refresh.disabled).toBe(false);
+    expect(icon()).toBe('✓');
+    expect(status()).toBe('更新しました');
+    await vi.advanceTimersByTimeAsync(1800);
+    expect(icon()).toBe('⟳');
+    expect(status()).toBe('');
+  });
+
+  it.each(['list', 'thread'])('shows ! and a short error when the %s fetch fails, then resets', async (failed) => {
+    await mountWide('/ai/c1/instinct');
+    (failed === 'list' ? listRequests : result).mockRejectedValueOnce(new Error('network'));
+    const refresh = el.querySelector('.req-sidebar .side-refresh');
+    refresh.click();
+    await flush();
+    expect(refresh.disabled).toBe(false);
+    expect(refresh.querySelector('.manual-refresh-icon').textContent).toBe('!');
+    expect(el.querySelector('.req-sidebar .manual-refresh-error').textContent).toBe('更新できませんでした');
+    expect(el.querySelector('.req-sidebar .manual-refresh [role="status"]').textContent).toBe('更新できませんでした');
+    expect(el.textContent).toContain('依頼です');
+    await vi.advanceTimersByTimeAsync(4500);
+    expect(el.querySelector('.req-sidebar .manual-refresh-error')).toBeNull();
+    expect(refresh.querySelector('.manual-refresh-icon').textContent).toBe('⟳');
+  });
+
+  it('confirms success on the list-only refresh (new-request screen, no open conversation)', async () => {
+    await mountWide('/ai/new');
+    const refresh = el.querySelector('.req-sidebar .side-refresh');
+    refresh.click();
+    await flush();
+    expect(refresh.querySelector('.manual-refresh-icon').textContent).toBe('✓');
+    await vi.advanceTimersByTimeAsync(1800);
+    expect(refresh.querySelector('.manual-refresh-icon').textContent).toBe('⟳');
+  });
+});
+
 describe('new-request layout', () => {
   it('groups cards and composer in the centered new-request layout, not for an existing conversation', async () => {
     await mountWide('/ai/new');
