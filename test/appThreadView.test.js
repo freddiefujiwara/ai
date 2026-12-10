@@ -108,7 +108,11 @@ describe('thread view header refresh', () => {
     await flush();
     expect(result).toHaveBeenCalledTimes(2);
     expect(refresh.disabled).toBe(true);
-    expect(refresh.textContent).toContain('更新中…');
+    expect(refresh.querySelector('.manual-refresh-icon').textContent).toBe('…');
+    expect(refresh.getAttribute('aria-label')).toBe('更新中…');
+    expect(el.querySelector('.manual-refresh [role="status"]').textContent).toBe('更新中…');
+    refresh.click();
+    expect(result).toHaveBeenCalledTimes(2);
     expect(el.querySelector('.thread-loading')).toBeNull();
     expect(el.textContent).toContain('依頼です');
 
@@ -117,6 +121,40 @@ describe('thread view header refresh', () => {
     expect(el.textContent).toContain('手動更新で届いた返信です');
     expect(refresh.disabled).toBe(false);
     expect(refresh.textContent).toContain('更新');
+  });
+
+  it('confirms a successful refresh even when the conversation is unchanged', async () => {
+    await mountAndOpen(async () => ({
+      ok: true, id: 'c1', status: 'replied', round: 1, title: '', messages: [{ ...OUT_MSG }],
+    }));
+    const refresh = el.querySelector('.site-nav .nav-refresh');
+    const icon = refresh.querySelector('.manual-refresh-icon');
+    const status = el.querySelector('.manual-refresh [role="status"]');
+    refresh.click();
+    await flush();
+    expect(icon.textContent).toBe('✓');
+    expect(status.textContent).toBe('更新しました');
+    expect(el.querySelectorAll('.bubble.out')).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1800);
+    expect(icon.textContent).toBe('⟳');
+    expect(status.textContent).toBe('');
+  });
+
+  it.each(['list', 'thread'])('shows an inline failure when the %s fetch fails and keeps the conversation', async (failed) => {
+    await mountAndOpen(async () => ({
+      ok: true, id: 'c1', status: 'replied', round: 1, title: '', messages: [{ ...OUT_MSG }],
+    }));
+    (failed === 'list' ? listRequests : result).mockRejectedValueOnce(new Error('network'));
+    const refresh = el.querySelector('.site-nav .nav-refresh');
+    refresh.click();
+    await flush();
+    expect(refresh.disabled).toBe(false);
+    expect(refresh.querySelector('.manual-refresh-icon').textContent).toBe('!');
+    expect(el.querySelector('.manual-refresh-error').textContent).toBe('更新できませんでした');
+    expect(el.querySelector('.manual-refresh [role="status"]').textContent).toBe('更新できませんでした');
+    expect(el.querySelector('.bubble.out').textContent).toContain('依頼です');
+    await vi.advanceTimersByTimeAsync(4500);
+    expect(el.querySelector('.manual-refresh-error')).toBeNull();
   });
 
   it('hides the refresh button for a brand-new (unsaved) conversation', async () => {

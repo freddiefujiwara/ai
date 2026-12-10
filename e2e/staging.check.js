@@ -658,16 +658,23 @@ test("ai staging thread header refresh and reply attachments", async ({ page }) 
 
   // Clicking re-fetches the open conversation in the background:
   // busy label + disabled while in flight, thread stays on screen.
+  const restingBounds = await refresh.boundingBox();
+  const icon = refresh.locator(".manual-refresh-icon");
+  await expect(icon).toHaveText("⟳");
   await refresh.click();
   await expect(refresh).toBeDisabled();
-  await expect(refresh).toContainText("更新中…");
+  await expect(refresh).toHaveAccessibleName("更新中…");
+  await expect(icon).toHaveText("…");
+  await expect(icon).toHaveCSS("animation-name", "none");
+  expect(await refresh.boundingBox()).toEqual(restingBounds);
   await expect(page.locator(".thread-loading")).toHaveCount(0);
   await expect(page.getByText("返信です")).toBeVisible();
   releaseSecond();
   clearTimeout(gateTimer);
 
   await expect(refresh).toBeEnabled();
-  await expect(refresh).toContainText("更新");
+  await expect(icon).toHaveText("✓");
+  expect(await refresh.boundingBox()).toEqual(restingBounds);
   expect(resultCalls).toBe(2);
 
   // The refreshed payload carries the attachment: a thumbnail
