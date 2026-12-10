@@ -1760,7 +1760,12 @@ test("ai staging to-latest button stays above the composer at phone width", asyn
   await page.locator(".request-row").click();
   await expect(page.locator(".bubble").last()).toBeVisible();
 
-  // Scrolling away from the bottom shows the button.
+  // Scrolling away from the bottom shows the button. 着地の安定化
+  // (holdLanding) は開いてから 1.5s の間、高さ変化のたびに最新位置へ
+  // スクロールし直し、実ユーザーの操作 (touchstart/wheel) でだけ止まる。
+  // JS からの scrollTo では止まらず repin に負けて「最新へ」が出ない
+  // ため、先に wheel を送って着地を止める。
+  await page.mouse.wheel(0, -100);
   await page.evaluate(() => window.scrollTo(0, 0));
   const button = page.locator(".to-latest");
   await expect(button).toBeVisible();
