@@ -862,6 +862,8 @@ function completeOutboxJob(job, data) {
       noteSentInList(realId, engine, job.text, Number(data.round) || job.round, data.status || 'pending');
       if (currentId.value === realId) void refreshThread({ replace: true });
     }
+    // 送信が通った: 表示中の会話なら「最新へ」と同じ位置へ移す。
+    if (currentId.value === realId) void followSentMessage();
     return;
   }
   const id = job.id;
@@ -875,6 +877,8 @@ function completeOutboxJob(job, data) {
     noteSentInList(id, engine, job.text, Number(data.round) || job.round, data.status || 'pending');
     if (currentId.value === id) void refreshThread({ replace: true });
   }
+  // 送信が通った: 表示中の会話なら「最新へ」と同じ位置へ移す。
+  if (currentId.value === id) void followSentMessage();
 }
 
 // 自動再送を諦めたとき。手元の仮表示を外し、文と添付を下書きへ
@@ -1662,8 +1666,9 @@ function messagesEl() {
 }
 
 // After the initial load of a thread, land on the latest message
-// (chat-style). Only openThread calls this: polling refreshes and
-// sends keep the current scroll position untouched.
+// (chat-style). openThread calls this for landing, and a send calls it
+// (via scrollToLatest) once the message is confirmed delivered. Polling
+// refreshes keep the current scroll position untouched.
 function pinToLatest() {
   const el = messagesEl();
   if (el) el.scrollTop = el.scrollHeight;
@@ -1708,6 +1713,15 @@ async function scrollToLatest() {
   await nextTick();
   pinToLatest();
   atLatest.value = true;
+}
+
+// 自分の送信が届いたことが確かなときだけ、「最新へ」を押したのと
+// 同じ位置へ移す (送った文が見える状態にする)。楽観表示の段階では
+// 動かさない: 失敗で文が消える経路では表示位置を維持する。受信だけの
+// 更新では呼ばれない。
+async function followSentMessage() {
+  if (view.value !== 'thread') return;
+  await scrollToLatest();
 }
 
 // 会話を開いた直後の着地位置を安定させる。画像・フォント・読み込み表示の
@@ -2478,6 +2492,9 @@ async function send() {
       showOptimisticOut(text, outAtts);
       if (await tryDirectChat(text)) {
         clearDraftFor(sendKey);
+        // Groq 直接経路は回答まで届いた時点で送信成功とみなせるので、
+        // 「最新へ」と同じ位置へ移す。
+        void followSentMessage();
         return;
       }
       dropOptimisticOut();
