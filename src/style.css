@@ -2465,8 +2465,9 @@ a:focus-visible {
     column-gap: 4px;
   }
 
-  .composer-actions > .attach-btn {
-    font-size: 20px;
+  .composer-actions > .attach-btn .attach-icon {
+    width: 20px;
+    height: 20px;
   }
 
   .request-row,
@@ -2475,3 +2476,8 @@ a:focus-visible {
   }
 }
 
+
+.attach-btn .attach-icon {
+  display: block;
+  flex: none;
+}

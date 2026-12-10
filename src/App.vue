@@ -3072,7 +3072,7 @@ onBeforeUnmount(() => {
             title="画像や動画を添付 (4件まで・動画は1本100MBまで)"
             :disabled="sending || threadLoading || attachments.length >= ATTACH_MAX_COUNT"
             @click="onAttachButtonClick"
-          >📎</button>
+          ><svg class="attach-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg></button>
           <input
             ref="attachInputEl"
             type="file"
