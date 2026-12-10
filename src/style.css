@@ -2488,3 +2488,12 @@ a:focus-visible {
   display: block;
   flex: none;
 }
+
+/* 行の ⋯ メニューを開いている間は、その行の描画省略 (content-visibility) を
+   やめて前面に出す。省略したままだと、メニューが次の行の下に隠れて
+   「削除」などを押せなかった。 */
+.request-item:has(.row-menu[open]) {
+  content-visibility: visible;
+  position: relative;
+  z-index: 6;
+}
