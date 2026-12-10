@@ -12,6 +12,7 @@ import {
   dueOutboxEntries, nextOutboxWakeMs, outboxBackoffMs, OUTBOX_MAX_ATTEMPTS,
   loadOutbox, saveOutbox, closeLocalDb,
   loadLocalThread, saveLocalThread, deleteLocalThread, clearLocalThreads,
+  loadLocalList, saveLocalList, clearLocalList,
 } from './lib/localDb.js';
 import { waitStatus } from './lib/waitStatus.js';
 import { normalizeRequests, mergeMessages, threadTitle, statusLabel, shouldPoll, formatDateTime, displayTitle, normalizeEngine, engineLabel } from './lib/chat.js';
@@ -1070,6 +1071,7 @@ async function handleShareLogin(shareToken) {
       listLoadedOnce.value = false;
       threadCache.clear();
       clearLocalThreads().catch(() => {});
+      clearLocalList().catch(() => {});
       resetGroqClient();
       stopPolling();
       stopTranslatePolling();
@@ -1175,6 +1177,7 @@ function handleAuthFailure(e) {
     listLoadedOnce.value = false;
     threadCache.clear();
     clearLocalThreads().catch(() => {});
+    clearLocalList().catch(() => {});
     resetGroqClient();
     clearIssuedShareLink();
     view.value = 'translate';
@@ -1198,6 +1201,7 @@ function signOut() {
   listLoadedOnce.value = false;
   threadCache.clear();
   clearLocalThreads().catch(() => {});
+  clearLocalList().catch(() => {});
   resetGroqClient();
   view.value = 'translate';
   currentId.value = null;
@@ -1233,6 +1237,9 @@ function applyList(data) {
     const keep = localTemps.filter((t) => !requests.value.some((r) => r.id === t.id));
     if (keep.length) requests.value = [...keep, ...requests.value];
   }
+  // 端末にもベストエフォートで残す (local-first PR3)。次回の起動で
+  // サーバーの応答を待たずにこの一覧を即表示できるようにする。
+  saveLocalList(requests.value).catch(() => {});
   if (seenMap.value === null) {
     seenMap.value = seedSeen(requests.value);
     saveSeen(seenMap.value);
@@ -2391,6 +2398,8 @@ function applyDeletedLocally(id) {
   requests.value = requests.value.filter((r) => r.id !== id);
   threadCache.delete(id);
   deleteLocalThread(id).catch(() => {});
+  // 端末に保存した一覧からも落とす (次回起動で復活しないように)。
+  saveLocalList(requests.value).catch(() => {});
   translateHistory.value = translateHistory.value.filter((h) => h.id !== id);
   translateAllIds.value = translateAllIds.value.filter((x) => x !== id);
   if (seenMap.value && seenMap.value[id]) {
@@ -2531,6 +2540,15 @@ onMounted(async () => {
   if (saved) {
     session.value = saved;
     seenMap.value = loadSeen();
+    // local-first PR3: 端末に保存した一覧があれば先に表示し、
+    // サーバーへの取得は背景に回す (読み込み表示を出さない)。
+    try {
+      const localList = await loadLocalList();
+      if (localList) {
+        requests.value = localList;
+        listLoadedOnce.value = true;
+      }
+    } catch { /* IndexedDB が使えなければ従来どおりサーバーの応答を待つ */ }
     // 一覧の取得を待つ間に、利用者が先にタブや会話を押すことがある。
     // 画面遷移は必ず threadLoadSeq を進めるので、取得前後で値が
     // 変わっていたら、起動時の URL を上書きせず利用者の操作を残す。

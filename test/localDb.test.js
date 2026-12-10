@@ -7,6 +7,7 @@ import {
   enqueueOutbox, updateOutboxEntry, removeOutboxEntry,
   dueOutboxEntries, nextOutboxWakeMs, OUTBOX_MAX_ATTEMPTS,
   saneThreadRecord, planThreadPrune, LOCAL_THREADS_MAX,
+  saneListSnapshot, LOCAL_LIST_MAX,
 } from '../src/lib/localDb.js';
 
 const askJob = (over = {}) => ({
@@ -183,5 +184,53 @@ describe('planThreadPrune', () => {
     const records = Array.from({ length: LOCAL_THREADS_MAX + 1 }, (_, i) =>
       threadRecord({ id: `c${i}`, savedAt: i }));
     expect(planThreadPrune(records)).toEqual(['c0']);
+  });
+});
+
+const listRow = (over = {}) => ({
+  id: 'c1', engine: 'Muse', status: 'replied', round: 1,
+  created_at: '2026-11-25T01:00:00.000Z', last_activity_at: '2026-11-25T01:00:05.000Z',
+  title: '', preview: '最初の質問', ...over,
+});
+
+describe('saneListSnapshot', () => {
+  it('正常な一覧を画面と同じ形にそろえる', () => {
+    const list = saneListSnapshot([listRow()]);
+    expect(list).toHaveLength(1);
+    expect(list[0]).toEqual({
+      id: 'c1', engine: 'Muse', status: 'replied', round: 1,
+      created_at: '2026-11-25T01:00:00.000Z', last_activity_at: '2026-11-25T01:00:05.000Z',
+      title: '', preview: '最初の質問',
+    });
+  });
+
+  it('配列でなければ null (未保存・壊れたデータ)', () => {
+    expect(saneListSnapshot(undefined)).toBeNull();
+    expect(saneListSnapshot(null)).toBeNull();
+    expect(saneListSnapshot('c1')).toBeNull();
+    expect(saneListSnapshot({ 0: listRow() })).toBeNull();
+  });
+
+  it('空配列は有効なスナップショット (保存済みの空の一覧)', () => {
+    expect(saneListSnapshot([])).toEqual([]);
+  });
+
+  it('id の無いもの・重複した id は落とす', () => {
+    const list = saneListSnapshot([
+      listRow(), { ...listRow(), preview: '重複' }, listRow({ id: '' }), null,
+    ]);
+    expect(list.map((r) => r.id)).toEqual(['c1']);
+  });
+
+  it('送信中の仮会話 (仮ID) は残さない (outbox 側が復元する)', () => {
+    const list = saneListSnapshot([listRow({ id: 'local-abc-0000' }), listRow({ id: 'c2' })]);
+    expect(list.map((r) => r.id)).toEqual(['c2']);
+  });
+
+  it('上限 LOCAL_LIST_MAX を超えた分は末尾から捨てる', () => {
+    const rows = Array.from({ length: LOCAL_LIST_MAX + 5 }, (_, i) => listRow({ id: `c${i}` }));
+    const list = saneListSnapshot(rows);
+    expect(list).toHaveLength(LOCAL_LIST_MAX);
+    expect(list.at(-1).id).toBe(`c${LOCAL_LIST_MAX - 1}`);
   });
 });

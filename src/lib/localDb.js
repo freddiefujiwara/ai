@@ -5,7 +5,7 @@
 // ストアはスレッド表示・一覧の永続化 (後続のPR) で使う。
 // DB 名はセッションキー (ai:session:v1 / :staging) と同じ環境分け。
 import { isStagingBuild } from '../staging-banner.js';
-import { mergeMessages } from './chat.js';
+import { mergeMessages, normalizeRequests } from './chat.js';
 
 export function localDbName(env) {
   return isStagingBuild(env) ? 'ai:db:v1:staging' : 'ai:db:v1';
@@ -270,5 +270,48 @@ export async function clearLocalThreads(env) {
   const db = await openLocalDb(env);
   const tx = db.transaction('threads', 'readwrite');
   tx.objectStore('threads').clear();
+  await txDone(tx);
+}
+
+// ---- 一覧の永続化 (meta ストアの1キー) ----
+// 会話一覧 (normalizeRequests の形) を端末に残し、起動時は
+// 保存分を先に表示してから裏でサーバーと揃え直す
+// (stale-while-revalidate)。一覧はプレビュー短文だけの小さな
+// レコードの配列なので、outbox と同じく meta の1キーに配列で持つ。
+export const LIST_KEY = 'listV1';
+// 保持件数の上限。サーバーの一覧が新しい順にそのまま入るので、
+// はみ出た分 (末尾の古いもの) は保存しない。
+export const LOCAL_LIST_MAX = 200;
+
+// スナップショットの形をそろえる。配列でなければ null (未保存や
+// 壊れたデータをそのまま画面へ流さないため)。レコードの整形は
+// 画面と同じ normalizeRequests を通す。送信中の仮会話 (仮ID) は
+// outbox 側が起動時に復元するので、ここには残さない
+// (復元時の二重表示を防ぐ)。
+export function saneListSnapshot(value) {
+  if (!Array.isArray(value)) return null;
+  return normalizeRequests(value)
+    .filter((r) => !isTempId(r.id))
+    .slice(0, LOCAL_LIST_MAX);
+}
+
+// 保存分を読む。無ければ null (呼び出し側は従来どおり
+// サーバーの応答を待つ)。空配列は「保存済みの空の一覧」として
+// 有効なスナップショット。
+export async function loadLocalList(env) {
+  return saneListSnapshot(await getLocalMeta(LIST_KEY, env));
+}
+
+// 画面に反映した一覧をそのまま保存する (次回起動の即表示用)。
+export async function saveLocalList(list, env) {
+  const snapshot = saneListSnapshot(list);
+  if (snapshot) await setLocalMeta(LIST_KEY, snapshot, env);
+}
+
+// セッション破棄時に保存分を消す (clearLocalThreads と同じ理由)。
+export async function clearLocalList(env) {
+  const db = await openLocalDb(env);
+  const tx = db.transaction('meta', 'readwrite');
+  tx.objectStore('meta').delete(LIST_KEY);
   await txDone(tx);
 }
