@@ -7,6 +7,11 @@ import { createGroqDirectClient } from './lib/groq-direct.js';
 import { withDateSeparators } from './lib/dateSep.js';
 import { tabTitle } from './lib/tabTitle.js';
 import { sendErrorReason } from './lib/sendError.js';
+import {
+  isTempId, newTempId, enqueueOutbox, updateOutboxEntry, removeOutboxEntry,
+  dueOutboxEntries, nextOutboxWakeMs, outboxBackoffMs, OUTBOX_MAX_ATTEMPTS,
+  loadOutbox, saveOutbox, closeLocalDb,
+} from './lib/localDb.js';
 import { waitStatus } from './lib/waitStatus.js';
 import { normalizeRequests, mergeMessages, threadTitle, statusLabel, shouldPoll, formatDateTime, displayTitle, normalizeEngine, engineLabel } from './lib/chat.js';
 import { loadEnginePref, saveEnginePref } from './lib/engine.js';
@@ -685,6 +690,214 @@ function resendFailed() {
   attachments.value = f.atts;
   void send();
 }
+
+// ---- 未送信キュー (local-first の送信経路) ----
+// 送信はキューへ積んで画面を即座に進め、サーバーへの送信・再送は
+// 裏の flushOutbox が担う。キューは IndexedDB (ai:db:v1 の meta)
+// へベストエフォートで永続化し、リロードを挟んでも送信が消えない。
+// メモリ上の ref が実行中の正で、IndexedDB が使えない環境では
+// そのままメモリだけで動く (従来と同じ寿命)。
+const outboxEntries = ref([]);
+let outboxLoaded = false;
+let outboxFlushing = false;
+let outboxWakeTimer = null;
+
+function persistOutbox() {
+  saveOutbox(outboxEntries.value).catch(() => {});
+}
+
+// キューにある分を表示 (会話キャッシュと一覧) へ反映する。
+// リロード直後はキャッシュも一覧も空なので、未送信の文が
+// 見えないまま残るのを防ぐ。
+function seedOutboxEchoes() {
+  for (const job of outboxEntries.value) {
+    const id = job.kind === 'ask' ? job.tempId : job.id;
+    const msg = { round: job.round, direction: 'out', text: job.text, at: new Date(job.createdAt || Date.now()).toISOString() };
+    if (job.attachments && job.attachments.length) msg.attachments = job.attachments;
+    addLocalMessages(id, [msg]);
+    if (job.kind === 'ask' && !requests.value.some((r) => r.id === job.tempId)) {
+      requests.value = [{
+        id: job.tempId, engine: normalizeEngine(job.engine), status: 'pending',
+        round: job.round, created_at: msg.at, last_activity_at: msg.at,
+        title: '', preview: job.text.split('\n')[0].trim().slice(0, 50),
+      }, ...requests.value];
+    }
+  }
+}
+
+// 起動時・ログイン直後の再開。キューを読み、表示へ反映してから送る。
+async function resumeOutbox() {
+  if (!session.value) return;
+  if (!outboxLoaded) {
+    outboxLoaded = true;
+    try {
+      outboxEntries.value = await loadOutbox();
+    } catch {
+      outboxEntries.value = [];
+    }
+    seedOutboxEchoes();
+  }
+  void flushOutbox();
+}
+
+function scheduleOutboxWake() {
+  if (outboxWakeTimer) { clearTimeout(outboxWakeTimer); outboxWakeTimer = null; }
+  const wait = nextOutboxWakeMs(outboxEntries.value);
+  if (wait === null) return;
+  outboxWakeTimer = setTimeout(() => { outboxWakeTimer = null; void flushOutbox(); }, wait);
+}
+
+async function flushOutbox() {
+  if (outboxFlushing || !session.value) return;
+  outboxFlushing = true;
+  try {
+    for (;;) {
+      const due = dueOutboxEntries(outboxEntries.value);
+      if (!due.length) break;
+      const action = await processOutboxJob(due[0]);
+      if (action === 'stop') break;
+    }
+  } finally {
+    outboxFlushing = false;
+    scheduleOutboxWake();
+  }
+}
+
+async function processOutboxJob(job) {
+  try {
+    const opts = {};
+    if (job.engine === 'groq' && job.model) opts.model = job.model;
+    if (job.attachments && job.attachments.length) opts.attachments = job.attachments.map((a) => ({ fileId: a.fileId }));
+    const data = job.kind === 'ask'
+      ? await ask(session.value.token, job.text, job.engine, opts)
+      : await answer(session.value.token, job.id, job.text, opts);
+    outboxEntries.value = removeOutboxEntry(outboxEntries.value, job.key);
+    persistOutbox();
+    completeOutboxJob(job, data);
+    return 'continue';
+  } catch (e) {
+    if (handleAuthFailure(e)) return 'stop';
+    const attempts = (Number(job.attempts) || 0) + 1;
+    const tooLong = /too long/i.test(String((e && e.message) || ''));
+    if (tooLong || attempts >= OUTBOX_MAX_ATTEMPTS) {
+      failOutboxJob(job, e, tooLong);
+      return 'continue';
+    }
+    // 自動再送: 指数バックオフで待ってからもう一度送る。表示は
+    // そのまま (送った文は会話に出たまま)。
+    outboxEntries.value = updateOutboxEntry(outboxEntries.value, job.key, {
+      attempts,
+      nextAt: Date.now() + outboxBackoffMs(attempts),
+      lastError: String((e && e.message) || e || 'send_failed'),
+    });
+    persistOutbox();
+    scheduleOutboxWake();
+    return 'continue';
+  }
+}
+
+// 送信が通ったときの後始末。ask は仮IDを本物のIDへ付け替える。
+function completeOutboxJob(job, data) {
+  const engine = normalizeEngine(data.engine || job.engine);
+  if (job.kind === 'ask') {
+    const realId = data.id;
+    if (currentId.value === job.tempId) {
+      currentId.value = realId;
+      currentStatus.value = data.status;
+      currentEngine.value = engine;
+    }
+    const cached = threadCache.get(job.tempId);
+    if (cached) {
+      threadCache.delete(job.tempId);
+      cacheThread(realId, { ...cached, status: data.status || cached.status, engine });
+    }
+    requests.value = requests.value.map((r) => (r.id === job.tempId
+      ? { ...r, id: realId, engine, status: data.status || r.status }
+      : r));
+    // 同じ仮ID宛てに積まれた後続の answer も本物のIDへ付け替える。
+    if (outboxEntries.value.some((j) => j.kind === 'answer' && j.id === job.tempId)) {
+      outboxEntries.value = outboxEntries.value.map((j) => (j.kind === 'answer' && j.id === job.tempId ? { ...j, id: realId } : j));
+      persistOutbox();
+    }
+    if (failedSends.value[job.tempId]) {
+      failedSends.value[realId] = failedSends.value[job.tempId];
+      delete failedSends.value[job.tempId];
+    }
+    if (stoppedWaiting.value[job.tempId]) {
+      stoppedWaiting.value[realId] = true;
+      delete stoppedWaiting.value[job.tempId];
+    }
+    if (view.value === 'thread' && currentId.value === realId) syncUrl(false);
+    if (typeof data.answer === 'string' && data.answer) {
+      const round = Number(data.round) || 1;
+      addLocalMessages(realId, [{ round, direction: 'in', text: data.answer, at: new Date().toISOString() }]);
+      if (currentId.value === realId) currentStatus.value = 'replied';
+      noteSentInList(realId, engine, job.text, round, 'replied');
+    } else {
+      noteSentInList(realId, engine, job.text, Number(data.round) || job.round, data.status || 'pending');
+      if (currentId.value === realId) void refreshThread({ replace: true });
+    }
+    return;
+  }
+  const id = job.id;
+  if (currentId.value === id) currentStatus.value = data.status;
+  if (typeof data.answer === 'string' && data.answer) {
+    const round = Number(data.round) || job.round;
+    addLocalMessages(id, [{ round, direction: 'in', text: data.answer, at: new Date().toISOString() }]);
+    if (currentId.value === id) currentStatus.value = 'replied';
+    noteSentInList(id, engine, job.text, round, 'replied');
+  } else {
+    noteSentInList(id, engine, job.text, Number(data.round) || job.round, data.status || 'pending');
+    if (currentId.value === id) void refreshThread({ replace: true });
+  }
+}
+
+// 自動再送を諦めたとき。手元の仮表示を外し、文と添付を下書きへ
+// 戻して「送信失敗」を出す (従来の送信失敗と同じ見え方)。
+function failOutboxJob(job, e, tooLong) {
+  outboxEntries.value = removeOutboxEntry(outboxEntries.value, job.key);
+  persistOutbox();
+  const failKey = job.kind === 'ask' ? job.tempId : job.id;
+  removeLocalEcho(failKey, { round: job.round, text: job.text });
+  // 落ちた ask を待っていた後続の answer は、もう送れることがない。
+  // 同じ会話の失敗としてまとめて諦める。
+  if (job.kind === 'ask') {
+    const blocked = outboxEntries.value.filter((j) => j.kind === 'answer' && j.id === job.tempId);
+    for (const b of blocked) {
+      outboxEntries.value = removeOutboxEntry(outboxEntries.value, b.key);
+      removeLocalEcho(b.id, { round: b.round, text: b.text });
+      if (!draftStore.get(b.id)) draftStore.set(b.id, b.text);
+    }
+    if (blocked.length) persistOutbox();
+  }
+  const atts = job.attachments || [];
+  if (!draftStore.get(failKey)) draftStore.set(failKey, job.text);
+  if (atts.length && !attachmentStore.get(failKey)) attachmentStore.set(failKey, atts);
+  if (currentDraftKey() === failKey) {
+    if (!draft.value) draft.value = job.text;
+    if (!attachments.value.length && atts.length) attachments.value = atts;
+  }
+  failedSends.value[failKey] = {
+    reason: sendErrorReason(e),
+    text: job.text,
+    atts,
+    tooLong: !!tooLong,
+  };
+}
+
+// 手元だけの仮表示を外す。確定済みの同文を巻き込まないよう、
+// 同一の (round, out, text) の最初の1件だけを外す。
+function removeLocalEcho(id, msg) {
+  const drop = (list) => {
+    const idx = (list || []).findIndex((m) =>
+      Number(m.round || 1) === Number(msg.round || 1) && m.direction === 'out' && m.text === msg.text);
+    if (idx < 0) return list || [];
+    return [...list.slice(0, idx), ...list.slice(idx + 1)];
+  };
+  const cached = id ? threadCache.get(id) : null;
+  if (cached) cacheThread(id, { ...cached, messages: drop(cached.messages) });
+  if (id === currentId.value) messages.value = drop(messages.value);
+}
 // 返信待ちの表示 (一覧のカードと会話画面で共通)。経過時間は30秒ごとに
 // 更新する。失敗は、この画面で送信に失敗した会話 (会話ID or 新規) の印。
 const nowMs = ref(Date.now());
@@ -766,6 +979,7 @@ async function onCredential(response) {
     adoptSession(data);
     const navSeq = threadLoadSeq;
     await loadList();
+    void resumeOutbox();
     if (threadLoadSeq !== navSeq) return;
     // 深リンクで来てログインした場合は、その会話を直接開く。
     // それ以外は、保持していた URL の画面・選択状態を反映する。
@@ -834,6 +1048,7 @@ async function handleShareLogin(shareToken) {
     adoptSession(data, 'share');
     const navSeq = threadLoadSeq;
     await loadList();
+    void resumeOutbox();
     if (!session.value || threadLoadSeq !== navSeq) return;
     await applyInitialRoute(route, threadId);
   } catch {
@@ -992,6 +1207,7 @@ function signOut() {
 // 取得した一覧を画面と「見た返信」の記録へ反映する。初回だけは、
 // その時点で既に返信が付いている会話を見た扱いにして初期化する。
 function applyList(data) {
+  const localTemps = requests.value.filter((r) => isTempId(r.id));
   const server = normalizeRequests(data.requests);
   if (deletedIds.value.size > 0) {
     // 墓標がある間は、サーバーがまだ返している (=削除前の古い応答の
@@ -1002,6 +1218,12 @@ function applyList(data) {
     requests.value = server.filter((r) => !deletedIds.value.has(r.id));
   } else {
     requests.value = server;
+  }
+  // 送信中の仮会話 (仮ID) はサーバーの一覧にまだ無い。取り直しで
+  // 消さないよう、手元の分を先頭に残す (本物のIDへ付け替わるまで)。
+  if (localTemps.length) {
+    const keep = localTemps.filter((t) => !requests.value.some((r) => r.id === t.id));
+    if (keep.length) requests.value = [...keep, ...requests.value];
   }
   if (seenMap.value === null) {
     seenMap.value = seedSeen(requests.value);
@@ -1292,6 +1514,8 @@ function onVisibilityChange() {
     listHiddenAt = 0;
     refreshListInBackground();
   }
+  // 裏にいる間に止まった再送があれば、戻ってきた時点で進める。
+  if (session.value) void flushOutbox();
 }
 
 function openNew() {
@@ -1496,6 +1720,10 @@ async function refreshThread({ replace = false, fast = false } = {}) {
   const targetId = currentId.value;
   const seq = threadLoadSeq;
   const stale = () => seq !== threadLoadSeq || currentId.value !== targetId;
+  // 仮ID (local-…) はまだサーバーに無い会話。取りに行かず、手元の
+  // 表示のままにする (送信が完了すれば completeOutboxJob が本物の
+  // ID へ付け替え、そのあと通常どおり取り直す)。
+  if (isTempId(targetId)) return { ok: true, notFound: false };
   threadFetchesInFlight += 1;
   try {
     const data = await result(session.value.token, targetId, fast ? { collect: false } : undefined);
@@ -1862,8 +2090,9 @@ function nextRound() {
 // messages (画面) は触らない。
 function addLocalMessages(id, msgs) {
   if (id === currentId.value) messages.value = mergeMessages(messages.value, msgs);
-  const cached = id ? threadCache.get(id) : null;
-  if (cached) cacheThread(id, { ...cached, messages: mergeMessages(cached.messages, msgs) });
+  if (!id) return;
+  const cached = threadCache.get(id);
+  cacheThread(id, { ...(cached || { messages: [], status: '', title: '', engine: '' }), messages: mergeMessages(cached ? cached.messages : [], msgs) });
 }
 
 function appendLocalOut(text, round, attachments, id = currentId.value) {
@@ -1979,99 +2208,75 @@ async function send() {
       .filter((a) => a.fileId && !a.error)
       .map((a) => ({ name: a.name, url: a.url, fileId: a.fileId, contentType: a.contentType }))
     : [];
-  const sentAtts = attachments.value;
   sending.value = true;
   threadError.value = '';
   // 新しく送ったら、待つのをやめた状態は解く (また返信を待つ)。
   if (currentId.value) delete stoppedWaiting.value[currentId.value];
   if (failedSends.value[sendKey]) delete failedSends.value[sendKey];
   // 送信を始めた時点で、入力欄と添付プレビューをその場で空にする
-  // (サーバーの応答を待たない)。送った文は仮表示 (showOptimisticOut)
-  // ですぐ会話へ出る。応答が返るまで入力欄に文と添付が残っていると
-  // 「送れていない」ように見え、もう一度送ってしまうもとになる。
-  // 失敗したときは catch で入力へ戻す。
+  // (サーバーの応答を待たない)。送った文はすぐ会話へ出る。
   draft.value = '';
   attachments.value = [];
   draftStore.delete(sendKey);
   attachmentStore.delete(sendKey);
   try {
+    // 仮IDの会話は、ask がまだキューにあるあいだは「既存会話への続き」
+    // (仮ID宛ての answer) として積む。ask が失敗で落ちた後の仮IDの
+    // 会話はサーバーに無いので、続きではなく新規の ask として送る。
+    const isTemp = isTempId(currentId.value);
+    const pendingAsk = isTemp
+      && outboxEntries.value.some((j) => j.kind === 'ask' && j.tempId === currentId.value);
+    const isNew = !currentId.value || (isTemp && !pendingAsk);
     const engine = currentId.value ? currentEngine.value : newEngine.value;
-    let sentRound = 1;
-    let sentId = null;
-    showOptimisticOut(text, outAtts);
-    // Groq の会話は、まずブラウザから直接呼ぶ経路を試す。
-    if (engine === 'groq' && await tryDirectChat(text)) {
-      clearDraftFor(sendKey);
-      return;
+    const round = isNew ? 1 : nextRound();
+    // Groq の会話は、まずブラウザから直接呼ぶ経路を試す (表示も即時)。
+    // 仮IDの会話 (直前の送信がまだサーバーへ届いていない) は直接経路を
+    // 使えないので、キュー行きにする。
+    if (engine === 'groq' && !isTemp) {
+      showOptimisticOut(text, outAtts);
+      if (await tryDirectChat(text)) {
+        clearDraftFor(sendKey);
+        return;
+      }
+      dropOptimisticOut();
     }
-    if (!currentId.value) {
-      const askOpts = newEngine.value === 'groq' ? { model: groqModel.value } : {};
-      if (outAtts.length) askOpts.attachments = outAtts.map((a) => ({ fileId: a.fileId }));
-      const data = await ask(session.value.token, text, newEngine.value, askOpts);
-      currentId.value = data.id;
-      currentStatus.value = data.status;
-      currentEngine.value = normalizeEngine(data.engine || newEngine.value);
+    // local-first: 送信は未送信キューへ積み、画面は即座に進める。
+    // サーバーへの送信・失敗時の再送は裏の flushOutbox が担う。
+    const job = {
+      key: `send-${Date.now().toString(36)}-${Math.floor(Math.random() * 36 ** 4).toString(36).padStart(4, '0')}`,
+      // 仮IDの会話への続きは answer として積む (仮IDのまま)。仮ID宛ての
+      // answer は送れないので dueOutboxEntries では外れ、ask が本物の
+      // IDへ付け替わった時点で completeOutboxJob が id を書き換える。
+      kind: isNew ? 'ask' : 'answer',
+      engine,
+      text,
+      round,
+      attachments: outAtts,
+      createdAt: Date.now(),
+    };
+    if (engine === 'groq') job.model = groqModel.value;
+    if (isNew) {
+      job.tempId = currentId.value || newTempId();
+      // 新しい会話は仮IDで即座に会話画面へ進む (応答待ちなし)。
+      // サーバーのIDが返ったら completeOutboxJob が URL と
+      // キャッシュ・一覧を本物のIDへ付け替える。
+      currentId.value = job.tempId;
+      currentStatus.value = 'pending';
+      currentEngine.value = normalizeEngine(engine);
       saveEnginePref(newEngine.value);
       if (newEngine.value === 'groq') saveGroqModelPref(groqModel.value);
-      // 新しい会話はIDが発行された時点で、その会話のURLにする。
+      noteSentInList(job.tempId, engine, text, round, 'pending');
       syncUrl(true);
-      clearDraftFor(sendKey);
-      sentRound = Number(data.round) || 1;
-      // ask の応答に回答文が含まれていれば、result を取り直さず
-      // その場で表示する (Groq の新しいバックエンド)。
-      if (typeof data.answer === 'string' && data.answer) {
-        dropOptimisticOut();
-        appendLocalExchange(text, data.answer, 1, data.id);
-        currentStatus.value = 'replied';
-        noteSentInList(currentId.value, currentEngine.value, text, 1, 'replied');
-        return;
-      }
+      appendLocalOut(text, round, outAtts, job.tempId);
     } else {
-      const answerOpts = currentEngine.value === 'groq' ? { model: groqModel.value } : {};
-      if (outAtts.length) answerOpts.attachments = outAtts.map((a) => ({ fileId: a.fileId }));
-      const targetId = currentId.value;
-      const data = await answer(session.value.token, targetId, text, answerOpts);
-      if (currentEngine.value === 'groq') saveGroqModelPref(groqModel.value);
-      currentStatus.value = data.status;
-      clearDraftFor(sendKey);
-      if (typeof data.answer === 'string' && data.answer) {
-        const round = Number(data.round) || nextRound();
-        dropOptimisticOut();
-        appendLocalExchange(text, data.answer, round, targetId);
-        currentStatus.value = 'replied';
-        noteSentInList(currentId.value, currentEngine.value, text, round, 'replied');
-        return;
-      }
-      sentRound = Number(data.round) || nextRound();
-      sentId = targetId;
+      job.id = currentId.value;
+      appendLocalOut(text, round, outAtts, job.id);
+      noteSentInList(job.id, engine, text, round, 'pending');
     }
-    // 送信ボタンは answer/ask の応答で解放する。最後の取り直しは
-    // 待たず、裏で実行してサーバー側の内容へ揃え直す
-    // (refreshThread は内部で失敗を処理するので戻り値は不要)。
-    dropOptimisticOut();
-    appendLocalOut(text, sentRound, outAtts, sentId || currentId.value);
-    noteSentInList(currentId.value, currentEngine.value, text, sentRound, 'pending');
-    void refreshThread({ replace: true });
-  } catch (e) {
-    dropOptimisticOut();
-    // 送信できなかったので、文と添付を下書きへ戻す (送った会話が今
-    // 開いていれば入力欄にも反映する)。既に別の文が入っていれば
-    // 上書きしない。
-    if (!draftStore.get(sendKey)) draftStore.set(sendKey, text);
-    if (sentAtts.length && !attachmentStore.get(sendKey)) attachmentStore.set(sendKey, sentAtts);
-    if (currentDraftKey() === sendKey) {
-      if (!draft.value) draft.value = text;
-      if (!attachments.value.length && sentAtts.length) attachments.value = sentAtts;
-    }
-    if (!handleAuthFailure(e)) {
-      threadError.value = '';
-      failedSends.value[sendKey] = {
-        reason: sendErrorReason(e),
-        text,
-        atts: sentAtts,
-        tooLong: /too long/i.test(String((e && e.message) || '')),
-      };
-    }
+    clearDraftFor(sendKey);
+    outboxEntries.value = enqueueOutbox(outboxEntries.value, job);
+    persistOutbox();
+    void flushOutbox();
   } finally {
     sending.value = false;
   }
@@ -2190,7 +2395,13 @@ async function doDelete(id) {
   listError.value = '';
   translateHistoryError.value = '';
   try {
-    await deleteRequest(session.value.token, id);
+    if (isTempId(id)) {
+      // まだサーバーに無い仮会話: 未送信キューごと手元から落とすだけ。
+      outboxEntries.value = outboxEntries.value.filter((j) => j && (j.tempId || j.id) !== id);
+      persistOutbox();
+    } else {
+      await deleteRequest(session.value.token, id);
+    }
     applyDeletedLocally(id);
   } catch (e) {
     if (handleAuthFailure(e)) return;
@@ -2297,6 +2508,7 @@ onMounted(async () => {
     // 変わっていたら、起動時の URL を上書きせず利用者の操作を残す。
     const navSeq = threadLoadSeq;
     await loadList();
+    void resumeOutbox();
     if (threadLoadSeq !== navSeq) return;
     if (initialId && session.value) {
       // 深リンク: URLの会話を直接開く (最下部スクロール込み)。
@@ -2336,6 +2548,7 @@ onBeforeUnmount(() => {
   stopPolling();
   stopListPolling();
   stopTranslatePolling();
+  closeLocalDb();
 });
 </script>
 
