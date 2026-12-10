@@ -2339,3 +2339,85 @@ a:focus-visible {
     opacity: 1;
   }
 }
+
+/* ---- muse.ai のなめらかさ・左ペインの挙動 ----
+   muse.ai を実測して合わせた点:
+   - 左ペインとスクロール領域は overscroll-behavior: contain で、端まで
+     行っても外側のページが引っ張られない。スクロールバーは細く控えめ。
+   - サイドバーの開閉は幅 0.2s / cubic-bezier(0.4, 0, 0.2, 1)。
+   - 新しい吹き出しは不透明度だけをふわっと (0.18s, ease-out)。位置は
+     動かさないので、読んでいる位置がずれない。
+   - 行の ⋯ はホバー/フォーカス/選択中だけ見せる (タッチ端末は常時)。
+   - 長い一覧は画面外の行の描画を省いてスクロールを軽くする。 */
+.req-sidebar,
+.messages,
+.translate-output,
+.translate-input {
+  overscroll-behavior-y: contain;
+}
+
+.req-sidebar {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text) 22%, transparent) transparent;
+}
+
+.req-sidebar::-webkit-scrollbar {
+  width: 8px;
+}
+
+.req-sidebar::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--text) 22%, transparent);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+}
+
+.req-sidebar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.requests-layout.two-pane {
+  transition: grid-template-columns 0.2s cubic-bezier(0.4, 0, 0.2, 1),
+    gap 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.request-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 56px;
+}
+
+.bubble {
+  animation: muse-fade-in 0.18s cubic-bezier(0, 0, 0.2, 1) both;
+}
+
+@keyframes muse-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+/* 行は即時に反応する (遅延なし)。選択の切り替えでちらつかせない。 */
+.request-row,
+.request-item .row-menu summary {
+  transition: none;
+}
+
+@media (hover: hover) {
+  .request-item .row-menu summary {
+    opacity: 0;
+  }
+
+  .request-item:hover .row-menu summary,
+  .request-item:focus-within .row-menu summary,
+  .request-item.current .row-menu summary,
+  .request-item .row-menu[open] summary {
+    opacity: 1;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bubble,
+  .requests-layout.two-pane {
+    animation: none;
+    transition: none;
+  }
+}
