@@ -1570,17 +1570,43 @@ function openNew() {
   scrollScreenToTop();
 }
 
+// ---- 固定レイアウト ----
+// 会話画面ではページ全体を動かさず、左の一覧 (.req-sidebar) と右のメッセージ欄
+// (.messages) だけがそれぞれスクロールする (muse.ai と同じ形)。入力欄は常に
+// 画面下に固定される。CSS は html.fixed-shell が受け持ち、ここでは
+//  - そのクラスの付け外し
+//  - iOS のキーボード表示で見える高さが縮んだときの高さの追従
+//  - スクロール位置の扱い (window ではなくメッセージ欄)
+// を行う。
+const fixedShell = computed(() => !!session.value && view.value === 'thread');
+
+function syncViewportHeight() {
+  if (typeof document === 'undefined') return;
+  const root = document.documentElement;
+  const vv = window.visualViewport;
+  if (!fixedShell.value || !vv) { root.style.removeProperty('--app-h'); return; }
+  root.style.setProperty('--app-h', `${Math.round(vv.height)}px`);
+  // iOS はキーボードを出すと見た目の窓をずらすことがある。ページ自体は
+  // 動かさない作りなので、ずれていたら先頭へ戻す。
+  if (vv.offsetTop > 0 && window.scrollTo) window.scrollTo(0, 0);
+}
+
+watch(fixedShell, (on) => {
+  if (typeof document === 'undefined') return;
+  document.documentElement.classList.toggle('fixed-shell', on);
+  syncViewportHeight();
+}, { immediate: true });
+
+function messagesEl() {
+  return document.querySelector('.thread-screen .messages');
+}
+
 // After the initial load of a thread, land on the latest message
 // (chat-style). Only openThread calls this: polling refreshes and
 // sends keep the current scroll position untouched.
-function latestTop() {
-  // 2ペイン: 会話の末尾 (入力欄の下端) が画面の下端に来る位置。
-  // フッターまで一気に下げない。1カラムは従来どおりページ末尾。
-  const screenEl = document.querySelector('.thread-screen');
-  if (screenEl && twoPane.value) {
-    return Math.max(0, Math.round(screenEl.getBoundingClientRect().bottom + window.scrollY - window.innerHeight));
-  }
-  return document.documentElement.scrollHeight;
+function pinToLatest() {
+  const el = messagesEl();
+  if (el) el.scrollTop = el.scrollHeight;
 }
 
 // 最新付近にいるか。新しい返信が来たとき、最下部付近にいる場合だけ
@@ -1589,8 +1615,6 @@ const atLatest = ref(true);
 function updateAtLatest() {
   if (view.value !== 'thread') return;
   // 最新のメッセージが入力欄の上に見えていれば「最新にいる」。
-  // (従来の scrollY >= latestTop() - 200 は 1 カラムで latestTop() が
-  // ページ全高なため、最下部でも成立せず「最新へ」が消えなかった。)
   const bubbles = document.querySelectorAll('.messages .bubble');
   const last = bubbles[bubbles.length - 1];
   if (last) {
@@ -1599,8 +1623,7 @@ function updateAtLatest() {
     atLatest.value = last.getBoundingClientRect().bottom <= limit + 24;
     return;
   }
-  const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
-  atLatest.value = window.scrollY >= Math.min(latestTop(), maxScroll) - 200;
+  atLatest.value = true;
 }
 
 // 画面遷移では前の画面のスクロール位置を持ち越さない。
@@ -1623,7 +1646,7 @@ function resizeComposer() {
 
 async function scrollToLatest() {
   await nextTick();
-  window.scrollTo({ top: latestTop(), behavior: 'auto' });
+  pinToLatest();
   atLatest.value = true;
 }
 
@@ -1639,13 +1662,17 @@ function holdLanding(seq, ms = 1500) {
   stopLanding();
   if (typeof window === 'undefined') return;
   const stillThis = () => seq === threadLoadSeq && view.value === 'thread';
-  const repin = () => { if (stillThis()) { window.scrollTo({ top: latestTop(), behavior: 'auto' }); updateAtLatest(); } };
+  const repin = () => { if (stillThis()) { pinToLatest(); updateAtLatest(); } };
   const timers = [0, 80, 200, 400, 800, ms].map((t) => setTimeout(repin, t));
   let ro = null;
+  // メッセージ欄は高さが固定で、中身が伸びても自分の大きさは変わらない。
+  // 画像などで吹き出しの高さが後から変わるのを拾うため、欄と各行を見る。
   const target = document.querySelector('.thread-screen') || document.body;
   if (typeof ResizeObserver === 'function') {
     ro = new ResizeObserver(repin);
     ro.observe(target);
+    const msgs = messagesEl();
+    if (msgs) { ro.observe(msgs); Array.from(msgs.children).forEach((c) => ro.observe(c)); }
   }
   const touch = () => stopLanding();
   window.addEventListener('touchstart', touch, { passive: true, once: true });
@@ -2577,7 +2604,10 @@ function onAttachmentError(e) {
 
 onMounted(async () => {
   nowTimer = setInterval(() => { nowMs.value = Date.now(); }, 30_000);
-  window.addEventListener('scroll', updateAtLatest, { passive: true });
+  // scroll は泡立たないので capture で拾う (メッセージ欄の内部スクロール用)。
+  document.addEventListener('scroll', updateAtLatest, { capture: true, passive: true });
+  if (window.visualViewport) window.visualViewport.addEventListener('resize', syncViewportHeight);
+  syncViewportHeight();
   window.addEventListener('touchstart', onTouchStart, { passive: true });
   window.addEventListener('touchend', onTouchEnd, { passive: true });
   window.addEventListener('keydown', onDrawerKey);
@@ -2644,7 +2674,10 @@ onBeforeUnmount(() => {
   document.title = baseDocTitle;
   if (nowTimer) clearInterval(nowTimer);
   nowTimer = null;
-  window.removeEventListener('scroll', updateAtLatest);
+  document.removeEventListener('scroll', updateAtLatest, { capture: true });
+  if (window.visualViewport) window.visualViewport.removeEventListener('resize', syncViewportHeight);
+  document.documentElement.classList.remove('fixed-shell');
+  document.documentElement.style.removeProperty('--app-h');
   window.removeEventListener('touchstart', onTouchStart);
   window.removeEventListener('touchend', onTouchEnd);
   window.removeEventListener('keydown', onDrawerKey);
