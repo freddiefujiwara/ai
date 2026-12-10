@@ -1623,10 +1623,6 @@ watch(() => displayMessages.value.length, async (n, prev) => {
 async function openThread(id, { push = true } = {}) {
   drawerOpen.value = false;
   const seq = ++threadLoadSeq;
-  currentId.value = id;
-  const entry = requests.value.find((r) => r.id === id);
-  currentTitle.value = entry?.title || '';
-  currentEngine.value = normalizeEngine(entry?.engine);
   // 前回の内容があればそれを表示したまま背景で取り直す。読み込み表示は
   // その会話を初めて開くときだけ。
   let cached = threadCache.get(id);
@@ -1646,6 +1642,14 @@ async function openThread(id, { push = true } = {}) {
       cached = null;
     }
   }
+  // 画面状態は次の await までにまとめて切り替える。currentId だけを
+  // 先に書き換えると、エンジン変更を拾った選択状態の監視が途中状態
+  // (view がまだ翻訳画面) のURLを書き込んでしまう (会話URLの
+  // リロードで一瞬 /ai/translate/... へ遷移して見えた)。
+  currentId.value = id;
+  const entry = requests.value.find((r) => r.id === id);
+  currentTitle.value = entry?.title || '';
+  currentEngine.value = normalizeEngine(entry?.engine);
   messages.value = cached ? cached.messages : [];
   if (cached) {
     currentStatus.value = cached.status;
