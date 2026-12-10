@@ -236,6 +236,15 @@ let translateTimer = null;
 // 受付の短い返信の後に本回答が来るため、replied 後も取り直す。
 let translateRunEngine = '';
 let translatePollMs = 5000;
+// ai-gas (GAS + Sheets) の応答は遅いことがあるため、翻訳まわりの
+// API だけ待ち時間を長く取る。結果取得が一時的に失敗しても、
+// すぐエラーにせずポーリングを続けて回復を待つ。
+const TRANSLATE_API_TIMEOUT_MS = 90_000;
+const TRANSLATE_RESULT_ERROR_LIMIT = 6;
+let translateResultErrors = 0;
+let translateRunText = '';
+let translateRunTarget = '';
+let translateRunStartedAt = 0;
 // 翻訳履歴 (翻訳画面の下に並べる)。裏会話のうち種別が翻訳のもの
 // だけを ai-gas の list (kind=translate) で取り、各行の原文・訳文は
 // result で詰める。一覧画面 (list) 側はサーバーが翻訳を除いて
@@ -2002,7 +2011,7 @@ async function loadTranslateHistory() {
   translateHistoryLoading.value = true;
   const run = (async () => {
     try {
-      const data = await listRequests(session.value.token, { kind: 'translate' });
+      const data = await listRequests(session.value.token, { kind: 'translate', timeoutMs: TRANSLATE_API_TIMEOUT_MS });
       const server = normalizeRequests(data.requests);
       let visible = server;
       if (deletedHistoryIds.value.size > 0) {
@@ -2026,7 +2035,13 @@ async function loadTranslateHistory() {
       const entries = await Promise.all(items.map(async (item) => {
         let detail = null;
         try {
-          detail = await result(session.value.token, item.id);
+          // 返信済みの行は保存済み内容だけで足りるので Slack 収集を
+          // 省く速い読み出しにする。未返信の行だけ収集つきで読み、
+          // 届いたばかりの訳文を履歴にも反映する。
+          detail = await result(session.value.token, item.id, {
+            collect: item.status === 'replied' ? false : undefined,
+            timeoutMs: TRANSLATE_API_TIMEOUT_MS,
+          });
         } catch (e) {
           if (handleAuthFailure(e)) return null;
         }
@@ -2079,6 +2094,23 @@ function applyHistoryEntry(entry) {
   translateStatus.value = entry.translated ? 'replied' : '';
 }
 
+// ask / result の応答を受け取れなくても、裏側では翻訳が完了して
+// 履歴に残っていることがある (応答待ちの打ち切りなど)。履歴を
+// 取り直し、今回の原文・訳先に合う新しい訳文があればそれを表示
+// する。再送信はしないので、同じ依頼が重複することもない。
+async function recoverTranslateFromHistory() {
+  await loadTranslateHistory();
+  const hit = translateHistory.value.find((h) => h.original === translateRunText
+    && h.target === translateRunTarget
+    && h.translated
+    && (Date.parse(h.created_at || '') || 0) >= translateRunStartedAt - 60_000);
+  if (!hit) return false;
+  translateId = hit.id;
+  translateOutput.value = hit.translated;
+  translateStatus.value = 'replied';
+  return true;
+}
+
 // 翻訳の裏会話を1回取りに行き、決着していたら訳文を出す。
 // 戻り値は「まだ待つかどうか」。instinct は受付の短い返信の
 // 後に本回答が来るため、replied でも最新の返信を表示しながら
@@ -2087,7 +2119,8 @@ function applyHistoryEntry(entry) {
 async function fetchTranslateOnce() {
   if (!session.value || !translateId) return false;
   try {
-    const data = await result(session.value.token, translateId);
+    const data = await result(session.value.token, translateId, { timeoutMs: TRANSLATE_API_TIMEOUT_MS });
+    translateResultErrors = 0;
     if (data.status === 'replied') {
       const replies = (data.messages || []).filter((m) => m.direction === 'in');
       const latest = replies.length ? replies[replies.length - 1].text : '';
@@ -2109,6 +2142,21 @@ async function fetchTranslateOnce() {
     return true;
   } catch (e) {
     if (handleAuthFailure(e)) return false;
+    // 一時的な取得失敗では諦めず、ポーリングを続ける。裏側では
+    // 翻訳が進んでいることが多いため、次回以降で拾える。
+    translateResultErrors += 1;
+    if (translateResultErrors <= TRANSLATE_RESULT_ERROR_LIMIT) {
+      if (!translateOutput.value) translateStatus.value = 'pending';
+      translatePollMs = 5000;
+      return true;
+    }
+    if (await recoverTranslateFromHistory()) {
+      if (translateRunEngine === 'instinct') {
+        translatePollMs = 15_000;
+        return true;
+      }
+      return false;
+    }
     translateStatus.value = 'error';
     return false;
   }
@@ -2160,6 +2208,10 @@ async function runTranslate() {
   if (!text || translateStatus.value === 'pending' || !session.value) return;
   stopTranslatePolling();
   translateRunEngine = translateEngine.value;
+  translateResultErrors = 0;
+  translateRunText = text;
+  translateRunTarget = translateTarget.value;
+  translateRunStartedAt = Date.now();
   translateOutput.value = '';
   translateStatus.value = 'pending';
   const prompt = buildTranslateRequest(text, {
@@ -2172,13 +2224,20 @@ async function runTranslate() {
   try {
     // 翻訳の裏会話には種別 (kind=translate) を付ける。一覧画面には
     // サーバー側で翻訳が除かれて返り、翻訳履歴は種別で取り直す。
-    const askOpts = { kind: 'translate' };
+    const askOpts = { kind: 'translate', timeoutMs: TRANSLATE_API_TIMEOUT_MS };
     if (translateEngine.value === 'groq') askOpts.model = groqModel.value;
     data = await ask(session.value.token, prompt, translateEngine.value, askOpts);
     if (translateEngine.value === 'groq') saveGroqModelPref(groqModel.value);
     translateId = data.id;
   } catch (e) {
-    if (!handleAuthFailure(e)) translateStatus.value = 'error';
+    if (handleAuthFailure(e)) return;
+    // ask の応答を受け取れなくても、裏側で受け付けられて翻訳が
+    // 完了していることがある。再送信せず履歴から拾う。
+    if (await recoverTranslateFromHistory()) {
+      if (translateRunEngine === 'instinct') { translatePollMs = 15_000; scheduleTranslatePoll(); }
+      return;
+    }
+    translateStatus.value = 'error';
     return;
   }
   // 新しいバックエンドは Groq の回答文を ask の応答自体に含める。

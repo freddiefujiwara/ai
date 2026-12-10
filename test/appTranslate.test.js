@@ -281,7 +281,7 @@ describe('translate panel', () => {
     expect(ask).toHaveBeenCalledTimes(1);
     expect(ask.mock.calls[0][1]).toBe(sent);
     expect(ask.mock.calls[0][2]).toBe('instinct');
-    expect(ask.mock.calls[0][3]).toEqual({ kind: 'translate' });
+    expect(ask.mock.calls[0][3]).toEqual({ kind: 'translate', timeoutMs: 90000 });
     const output = el.querySelector('.translate-output');
     expect(output.textContent).toContain('翻訳中');
 
@@ -295,6 +295,96 @@ describe('translate panel', () => {
     await flush();
     expect(output.textContent).toContain('The real translation.');
     expect(output.textContent).not.toContain('確認します。');
+  });
+
+  it('keeps polling when result fetching fails temporarily, instead of erroring at once', async () => {
+    const original = '取得失敗から回復する原文です';
+    const sent = buildTranslateRequest(original, { target: 'en' });
+    ask.mockImplementation(async () => ({ ok: true, id: 't8', status: 'pending', engine: 'Muse' }));
+    let calls = 0;
+    result.mockImplementation(async () => {
+      calls += 1;
+      if (calls <= 2) throw new Error('HTTP 500');
+      return {
+        ok: true, id: 't8', status: 'replied', round: 1, title: '',
+        messages: [
+          { round: 1, direction: 'out', text: sent, at: '2026-12-10T10:00:00.000Z' },
+          { round: 1, direction: 'in', text: 'Recovered translation.', at: '2026-12-10T10:00:05.000Z' },
+        ],
+      };
+    });
+    await mountAndOpenPanel();
+    const claudeOption = [...el.querySelectorAll('.engine-option')]
+      .find((b) => b.textContent.includes('Muse'));
+    claudeOption.click();
+    await flush();
+    setInput(original);
+    await flush();
+    el.querySelector('.translate-actions .primary-btn').click();
+    await flush();
+
+    const output = el.querySelector('.translate-output');
+    expect(output.textContent).toContain('翻訳中');
+    expect(output.textContent).not.toContain('翻訳できませんでした');
+
+    await vi.advanceTimersByTimeAsync(5000);
+    await flush();
+    expect(output.textContent).not.toContain('翻訳できませんでした');
+
+    await vi.advanceTimersByTimeAsync(5000);
+    await flush();
+    expect(output.textContent).toContain('Recovered translation.');
+  });
+
+  it('recovers from history when the ask response is lost but the translation completed', async () => {
+    const original = '応答が失われる原文です';
+    const sent = buildTranslateRequest(original, { target: 'zh' });
+    const createdAt = new Date().toISOString();
+    let asked = false;
+    ask.mockImplementation(async () => {
+      asked = true;
+      throw new Error('HTTP 500');
+    });
+    listRequests.mockImplementation(async (token, opts) => {
+      if (opts && opts.kind === 'translate') {
+        return {
+          ok: true,
+          requests: asked ? [{
+            id: 't9', status: 'replied', round: 1,
+            created_at: createdAt, last_activity_at: createdAt,
+            title: '', preview: sent,
+          }] : [],
+        };
+      }
+      return { ok: true, requests: [] };
+    });
+    result.mockImplementation(async (token, id) => ({
+      ok: true, id, status: 'replied', round: 1, title: '',
+      messages: [
+        { round: 1, direction: 'out', text: sent, at: createdAt },
+        { round: 1, direction: 'in', text: '恢复的译文。', at: createdAt },
+      ],
+    }));
+    await mountAndOpenPanel();
+    const instinctOption = [...el.querySelectorAll('.engine-option')]
+      .find((b) => b.textContent.includes('Instinct'));
+    instinctOption.click();
+    await flush();
+    setSelect('.translate-target-select', 'zh');
+    setInput(original);
+    await flush();
+    el.querySelector('.translate-actions .primary-btn').click();
+    await flush();
+    await flush();
+
+    expect(ask).toHaveBeenCalledTimes(1);
+    const output = el.querySelector('.translate-output');
+    expect(output.textContent).toContain('恢复的译文。');
+    expect(output.textContent).not.toContain('翻訳できませんでした');
+    // History details for replied rows use the fast stored-only read.
+    const detailCalls = result.mock.calls.filter((c) => c[1] === 't9');
+    expect(detailCalls.length).toBeGreaterThanOrEqual(1);
+    expect(detailCalls[0][2]).toEqual({ collect: false, timeoutMs: 90000 });
   });
 });
 
@@ -604,7 +694,7 @@ describe('translate requests in the chat history', () => {
 
     expect(ask).toHaveBeenCalledTimes(1);
     expect(ask.mock.calls[0][2]).toBe('groq');
-    expect(ask.mock.calls[0][3]).toEqual({ model: 'openai/gpt-oss-20b', kind: 'translate' });
+    expect(ask.mock.calls[0][3]).toEqual({ model: 'openai/gpt-oss-20b', kind: 'translate', timeoutMs: 90000 });
     expect(localStorage.getItem('ai:groq-model:v1')).toBe('openai/gpt-oss-20b');
   });
 });
