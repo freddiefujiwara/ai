@@ -160,7 +160,7 @@ describe('inline delete confirmation (translate history)', () => {
     expect(historyItems()).toHaveLength(2);
   });
 
-  it('deletes via the API and removes the row at once, without refetching the history', async () => {
+  it('removes the row at once while the delete is in flight, without refetching the history', async () => {
     let release;
     deleteRequest.mockImplementation(() => new Promise((resolve) => { release = resolve; }));
     await mountPanel();
@@ -168,20 +168,16 @@ describe('inline delete confirmation (translate history)', () => {
 
     const first = itemWith('おはようございます。');
     await openConfirm(first);
-    const doIt = confirmButton(first, '本当に削除');
-    doIt.click();
+    confirmButton(first, '本当に削除').click();
     await flush();
 
-    // While the delete is in flight: busy label and disabled buttons.
     expect(deleteRequest).toHaveBeenCalledWith('dummy', 'th1');
-    expect(doIt.disabled).toBe(true);
-    expect(doIt.textContent).toContain('削除中...');
+    expect(itemWith('おはようございます。')).toBeUndefined();
+    expect(historyItems()).toHaveLength(1);
 
     release({ ok: true });
     await flush();
-    expect(itemWith('おはようございます。')).toBeUndefined();
     expect(historyItems()).toHaveLength(1);
-    // The row disappeared locally; the history was not refetched.
     expect(historyListCalls()).toBe(listCallsBefore);
   });
 
@@ -208,7 +204,7 @@ describe('inline delete confirmation (translate history)', () => {
     expect(itemWith('Hello, history.')).not.toBeUndefined();
   });
 
-  it('treats a not-found delete as already deleted and says so on the translate screen', async () => {
+  it('treats a not-found delete as already deleted without an error', async () => {
     deleteRequest.mockImplementation(async () => { throw new Error('request not found'); });
     await mountPanel();
     const first = itemWith('おはようございます。');
@@ -217,19 +213,23 @@ describe('inline delete confirmation (translate history)', () => {
     await flush();
     expect(itemWith('おはようございます。')).toBeUndefined();
     expect(historyItems()).toHaveLength(1);
-    expect(el.querySelector('.translate-history').textContent).toContain('その会話は既に削除されています。');
+    expect(el.querySelector('.translate-history').textContent).not.toContain('削除できませんでした');
   });
 
-  it('keeps a failed delete in place with the confirmation open and an error message', async () => {
+  it('hides the entry, retries, and brings it back with an error when every retry fails', async () => {
     deleteRequest.mockImplementation(async () => { throw new Error('HTTP 500'); });
     await mountPanel();
     const first = itemWith('おはようございます。');
     await openConfirm(first);
     confirmButton(first, '本当に削除').click();
     await flush();
+    expect(historyItems()).toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    await flush();
+    expect(deleteRequest).toHaveBeenCalledTimes(5);
     expect(historyItems()).toHaveLength(2);
-    expect(first.querySelector('.delete-confirm')).not.toBeNull();
-    expect(el.querySelector('.translate-history').textContent).toContain('削除できませんでした。もう一度お試しください。');
+    expect(el.querySelector('.translate-history').textContent).toContain('削除できなかった会話があります');
   });
 
   it('the delete button does not load the entry into the panes; the row button still does', async () => {

@@ -189,6 +189,42 @@ export async function saveOutbox(entries, env) {
   await setLocalMeta(OUTBOX_KEY, Array.isArray(entries) ? entries : [], env);
 }
 
+// ---- 未完了の削除キュー ----
+// 会話の削除は画面から先に消し、サーバーへの削除依頼 (ai-gas の
+// delete。シートの行削除で数秒かかる) は裏で送る。依頼が届く前に
+// ページを閉じても失われないよう、未完了のIDを meta の1キーに
+// 残し、次回の起動で続きを送る。削除は何度送っても結果が同じ
+// (既に無ければ成功扱い) なので、再送しても安全。
+
+export const PENDING_DELETES_KEY = 'pendingDeletesV1';
+// 自動再送の上限。超えたら削除を取り消して一覧へ戻し、エラーを出す。
+export const DELETE_MAX_ATTEMPTS = 5;
+
+export function sanePendingDeletes(value) {
+  if (!Array.isArray(value)) return [];
+  const out = [];
+  for (const id of value) {
+    if (typeof id === 'string' && id && !isTempId(id) && !out.includes(id)) out.push(id);
+  }
+  return out;
+}
+
+export function addPendingDelete(list, id) {
+  return sanePendingDeletes([...(Array.isArray(list) ? list : []), id]);
+}
+
+export function removePendingDelete(list, id) {
+  return (Array.isArray(list) ? list : []).filter((x) => x !== id);
+}
+
+export async function loadPendingDeletes(env) {
+  return sanePendingDeletes(await getLocalMeta(PENDING_DELETES_KEY, env));
+}
+
+export async function savePendingDeletes(ids, env) {
+  await setLocalMeta(PENDING_DELETES_KEY, sanePendingDeletes(ids), env);
+}
+
 // ---- スレッド表示の永続化 (threads ストア) ----
 // 会話ごとの表示内容 (メッセージ・状態・タイトル・エンジン) を
 // 端末に残し、リロード後も前回の内容を即表示してから裏で

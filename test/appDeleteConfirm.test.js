@@ -122,7 +122,7 @@ describe('inline delete confirmation (list)', () => {
     expect(items()).toHaveLength(2);
   });
 
-  it('deletes via the API and removes the row at once, without refetching the list', async () => {
+  it('removes the row at once while the delete is still in flight, without refetching the list', async () => {
     let release;
     deleteRequest.mockImplementation(() => new Promise((resolve) => { release = resolve; }));
     await mountList();
@@ -131,21 +131,19 @@ describe('inline delete confirmation (list)', () => {
     const first = itemWith('一件目の会話');
     first.querySelector('.danger-btn').click();
     await flush();
-    const doIt = [...first.querySelectorAll('.delete-confirm-actions button')]
-      .find((b) => b.textContent.includes('本当に削除'));
-    doIt.click();
+    [...first.querySelectorAll('.delete-confirm-actions button')]
+      .find((b) => b.textContent.includes('本当に削除')).click();
     await flush();
 
-    // While the delete is in flight: busy label and disabled buttons.
+    // The server delete has not answered yet, but the row is already gone
+    // (no waiting on the slow backend).
     expect(deleteRequest).toHaveBeenCalledWith('dummy', 'c1');
-    expect(doIt.disabled).toBe(true);
-    expect(doIt.textContent).toContain('削除中...');
+    expect(itemWith('一件目の会話')).toBeUndefined();
+    expect(items()).toHaveLength(1);
 
     release({ ok: true });
     await flush();
-    expect(itemWith('一件目の会話')).toBeUndefined();
     expect(items()).toHaveLength(1);
-    // The row disappeared locally; the list was not refetched.
     expect(listRequests.mock.calls.length).toBe(listCallsBefore);
   });
 
@@ -175,13 +173,59 @@ describe('inline delete confirmation (list)', () => {
     const first = itemWith('一件目の会話');
     first.querySelector('.danger-btn').click();
     await flush();
-    const doIt = [...first.querySelectorAll('.delete-confirm-actions button')]
-      .find((b) => b.textContent.includes('本当に削除'));
-    doIt.click();
+    [...first.querySelectorAll('.delete-confirm-actions button')]
+      .find((b) => b.textContent.includes('本当に削除')).click();
     await flush();
     expect(itemWith('一件目の会話')).toBeUndefined();
     expect(items()).toHaveLength(1);
-    expect(el.textContent).toContain('その会話は既に削除されています。');
+    // Already gone on the server: no retry, no error.
+    expect(deleteRequest).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(deleteRequest).toHaveBeenCalledTimes(1);
+    expect(el.textContent).not.toContain('削除できませんでした');
+  });
+
+  it('keeps the row hidden and retries a failed delete until it succeeds', async () => {
+    let calls = 0;
+    deleteRequest.mockImplementation(async () => {
+      calls += 1;
+      if (calls < 3) throw new Error('HTTP 500');
+      return { ok: true };
+    });
+    await mountList();
+    const first = itemWith('一件目の会話');
+    first.querySelector('.danger-btn').click();
+    await flush();
+    [...first.querySelectorAll('.delete-confirm-actions button')]
+      .find((b) => b.textContent.includes('本当に削除')).click();
+    await flush();
+    expect(deleteRequest).toHaveBeenCalledTimes(1);
+    expect(itemWith('一件目の会話')).toBeUndefined();
+
+    await vi.advanceTimersByTimeAsync(30_000);
+    await flush();
+    expect(deleteRequest).toHaveBeenCalledTimes(3);
+    // Stays gone, even though the stale list refresh still returns it.
+    expect(itemWith('一件目の会話')).toBeUndefined();
+    expect(el.textContent).not.toContain('削除できませんでした');
+  });
+
+  it('gives up after repeated failures: the row comes back and an error is shown', async () => {
+    deleteRequest.mockImplementation(async () => { throw new Error('HTTP 500'); });
+    await mountList();
+    const first = itemWith('一件目の会話');
+    first.querySelector('.danger-btn').click();
+    await flush();
+    [...first.querySelectorAll('.delete-confirm-actions button')]
+      .find((b) => b.textContent.includes('本当に削除')).click();
+    await flush();
+    expect(itemWith('一件目の会話')).toBeUndefined();
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    await flush();
+    expect(deleteRequest).toHaveBeenCalledTimes(5);
+    expect(itemWith('一件目の会話')).not.toBeUndefined();
+    expect(el.textContent).toContain('削除できなかった会話があります');
   });
 });
 
