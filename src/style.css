@@ -2497,3 +2497,141 @@ a:focus-visible {
   position: relative;
   z-index: 6;
 }
+
+/* ---- 固定レイアウト (会話画面) ----
+   ページ全体はスクロールさせず、左の一覧 (.req-sidebar) と右のメッセージ欄
+   (.messages) だけが別々にスクロールする。入力欄は常に画面の下。muse.ai と
+   同じ形で、色は変えない。html.fixed-shell は App.vue が会話画面のときだけ付ける。
+   高さは、iOS でキーボードが出て見える範囲が縮んだときに --app-h
+   (visualViewport の高さ) へ追従する。 */
+html.fixed-shell,
+html.fixed-shell body {
+  height: 100%;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+html.fixed-shell {
+  scrollbar-gutter: auto;
+}
+
+html.fixed-shell #app {
+  height: 100vh;
+  height: var(--app-h, 100dvh);
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+html.fixed-shell .update-bar,
+html.fixed-shell .site-nav {
+  flex: none;
+}
+
+html.fixed-shell .site-nav {
+  position: relative;
+}
+
+html.fixed-shell .site-footer {
+  display: none;
+}
+
+html.fixed-shell .chat-layout {
+  flex: 1 1 0;
+  min-height: 0;
+  width: 100%;
+  box-sizing: border-box;
+  padding-bottom: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+html.fixed-shell .chat-layout > .error {
+  flex: none;
+}
+
+html.fixed-shell .requests-layout {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+html.fixed-shell .requests-layout.two-pane {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  align-items: stretch;
+}
+
+html.fixed-shell .requests-layout.two-pane .req-sidebar {
+  position: static;
+  max-height: none;
+  height: 100%;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+html.fixed-shell .req-pane {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+html.fixed-shell .requests-layout.two-pane .thread-screen,
+html.fixed-shell .thread-screen {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+html.fixed-shell .thread-screen > * {
+  flex: none;
+}
+
+html.fixed-shell .thread-screen > .messages,
+html.fixed-shell .thread-screen > .thread-loading {
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+html.fixed-shell .thread-screen > .messages {
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  margin-bottom: 0;
+  padding-bottom: 16px;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--text) 22%, transparent) transparent;
+}
+
+html.fixed-shell .thread-screen > .messages > * {
+  flex: none;
+}
+
+html.fixed-shell .thread-screen > .thread-loading {
+  overflow: hidden;
+}
+
+/* 新しい依頼の画面は項目が多いので、収まらない小さい画面では
+   この画面の中だけをスクロールさせる (入力欄は sticky で下に残る)。 */
+html.fixed-shell .thread-screen.new-request-screen {
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+}
+
+html.fixed-shell .thread-screen > .composer {
+  position: relative;
+  margin-top: 0;
+}
+
+html.fixed-shell .thread-screen.new-request-screen > .composer {
+  position: sticky;
+  margin-top: auto;
+}
+
+html.fixed-shell .pane-empty {
+  min-height: 0;
+  height: 100%;
+}

@@ -49,17 +49,30 @@ describe('thread landing', () => {
         { round: 1, direction: 'in', text: '返信', at: '2026-12-10T00:01:00.000Z' },
       ],
     });
+    // 固定レイアウトでは window ではなくメッセージ欄 (.messages) を最新へ動かす。
+    const pins = [];
+    const proto = Element.prototype;
+    const orig = Object.getOwnPropertyDescriptor(proto, 'scrollTop');
+    Object.defineProperty(proto, 'scrollTop', {
+      configurable: true,
+      get() { return 0; },
+      set(v) { if (this.classList && this.classList.contains('messages')) pins.push(v); },
+    });
+    try {
     app = createApp(App);
     app.mount(el);
     await flush();
     await flush();
-    const early = window.scrollTo.mock.calls.length;
+    const early = pins.length;
     expect(early).toBeGreaterThan(0);
     await vi.advanceTimersByTimeAsync(1000);
-    expect(window.scrollTo.mock.calls.length).toBeGreaterThan(early);
+    expect(pins.length).toBeGreaterThan(early);
     await vi.advanceTimersByTimeAsync(3000);
-    const settled = window.scrollTo.mock.calls.length;
+    const settled = pins.length;
     await vi.advanceTimersByTimeAsync(3000);
-    expect(window.scrollTo.mock.calls.length).toBe(settled);
+    expect(pins.length).toBe(settled);
+    } finally {
+      if (orig) Object.defineProperty(proto, 'scrollTop', orig);
+    }
   });
 });
