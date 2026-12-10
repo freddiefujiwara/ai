@@ -1671,6 +1671,46 @@ button.ghost.active {
   line-height: 1;
 }
 
+/* アイコンを差し替えてもボタンや隣のタブを動かさない。 */
+.manual-refresh {
+  position: relative;
+  display: inline-grid;
+}
+
+.manual-refresh-icon {
+  display: inline-grid;
+  place-items: center;
+}
+
+.manual-refresh-icon::before {
+  content: "⟳";
+  grid-area: 1 / 1;
+  visibility: hidden;
+}
+
+.manual-refresh-icon > span {
+  grid-area: 1 / 1;
+  width: 0;
+  display: flex;
+  justify-content: center;
+}
+
+.manual-refresh-error {
+  position: absolute;
+  top: calc(100% + 1px);
+  left: 0;
+  z-index: 1;
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--error);
+  box-shadow: var(--shadow-sm);
+  font-size: 0.75rem;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
 .refresh-icon {
   display: inline-block;
 }

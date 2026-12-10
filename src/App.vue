@@ -481,6 +481,7 @@ function cacheThread(id, entry) {
 }
 const threadRefreshing = ref(false);
 let threadRefreshInFlight = null;
+let threadRefreshSeq;
 // 会話の読み込みの世代。スレッド画面は新規会話とテンプレートを
 // 共用し、状態 (messages / currentStatus / threadLoading) も共用の
 // ため、読み込みの途中で別画面・別会話へ移ると、遅れて返った応答
@@ -1291,7 +1292,7 @@ function applyList(data) {
 // エラー表示で画面をちらつかせず、失敗したら前回の一覧を残す
 // (認証切れだけは従来どおりサインイン画面へ倒す)。
 async function loadList({ background = false } = {}) {
-  if (!session.value) return;
+  if (!session.value) return false;
   // 一度でも一覧を取得できたら、以降の取得 (一覧への遷移・タブ切替・
   // 戻る) は背景更新と同じ扱いにする。読み込み表示は本当の初回だけで、
   // 既存の一覧は表示したまま中身を差し替え、失敗しても前回の一覧を残す。
@@ -1304,8 +1305,10 @@ async function loadList({ background = false } = {}) {
     const data = await listRequests(session.value.token);
     applyList(data);
     listLoadedOnce.value = true;
+    return true;
   } catch (e) {
     if (!handleAuthFailure(e) && !background) listError.value = '会話一覧を取得できませんでした。';
+    return false;
   } finally {
     if (!background) listLoading.value = false;
   }
@@ -1330,7 +1333,8 @@ function refreshListInBackground() {
 // 詳細の背景更新の多重実行防止 (一覧側と同じ形)。詳細ポーリングと
 // 同じ取得処理を即時実行するだけで、読み込み表示は出さない。
 function refreshThreadInBackground() {
-  if (threadRefreshInFlight) return threadRefreshInFlight;
+  if (threadRefreshInFlight && threadRefreshSeq === threadLoadSeq) return threadRefreshInFlight;
+  threadRefreshSeq = threadLoadSeq;
   threadRefreshing.value = true;
   const run = refreshThread();
   threadRefreshInFlight = run;
@@ -1344,8 +1348,6 @@ function refreshThreadInBackground() {
   return run;
 }
 
-// ヘッダーの更新ボタンの表示状態は、表示中の画面側の背景更新に合わせる。
-const refreshing = computed(() => listRefreshing.value || threadRefreshing.value);
 // 一覧の表示行: 絞り込み後、最終更新の日付でグルーピングする
 // (今日 / 昨日 / 過去7日 / それ以前)。ラベル行と依頼行が交互に並ぶ。
 function dateGroupLabel(iso, now = new Date()) {
@@ -1457,14 +1459,39 @@ function goNewRequest() {
   syncUrl(true);
 }
 
-// ヘッダーの手動更新も、定期取得と同じ背景更新を使う (reader の
-// onManualRefresh と同じ形)。一覧では一覧を、詳細では開いている
-// 会話を取り直す。どちらも読み込み表示で画面をブロックしない。
+// 手動操作だけ結果を知らせる。定期取得では表示を変えない。
+const manualRefreshState = ref('idle');
+const manualRefreshFailed = '更新できませんでした';
+const manualRefreshIcon = computed(() => ({ pending: '…', success: '✓', failure: '!' })[manualRefreshState.value] || '⟳');
+const manualRefreshAnnouncement = computed(() => ({
+  pending: '更新中…',
+  success: '更新しました',
+  failure: manualRefreshFailed,
+})[manualRefreshState.value] || '');
+let manualRefreshAttempt = 0;
+let manualRefreshTimer;
+
+function resetManualRefresh() {
+  manualRefreshAttempt += 1;
+  clearTimeout(manualRefreshTimer);
+  manualRefreshState.value = 'idle';
+}
+watch([view, currentId, session], resetManualRefresh);
+
 async function onManualRefresh() {
-  if (!session.value) return;
-  const jobs = [refreshListInBackground()];
-  if (currentId.value) jobs.push(refreshThreadInBackground());
-  await Promise.all(jobs);
+  const id = currentId.value;
+  if (!session.value || !id || manualRefreshState.value === 'pending') return;
+  resetManualRefresh();
+  const attempt = manualRefreshAttempt;
+  manualRefreshState.value = 'pending';
+  const [list, thread] = await Promise.allSettled([
+    refreshListInBackground(), refreshThreadInBackground(),
+  ]);
+  if (attempt !== manualRefreshAttempt) return;
+  const ok = list.status === 'fulfilled' && list.value === true
+    && thread.status === 'fulfilled' && thread.value.ok && !isTempId(id);
+  manualRefreshState.value = ok ? 'success' : 'failure';
+  manualRefreshTimer = setTimeout(resetManualRefresh, ok ? 1800 : 4500);
 }
 
 function startListPolling() {
@@ -2784,6 +2811,7 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  resetManualRefresh();
   if (copiedTimer) clearTimeout(copiedTimer);
   document.title = baseDocTitle;
   if (nowTimer) clearInterval(nowTimer);
@@ -2824,15 +2852,21 @@ onBeforeUnmount(() => {
       </span>
     </a>
     <span v-if="session" class="session-note">
-      <button
-        v-if="!twoPane && view === 'thread' && currentId"
-        class="ghost nav-refresh"
-        type="button"
-        :disabled="refreshing"
-        @click="onManualRefresh"
-        :aria-label="refreshing ? '更新中…' : '更新'"
-        :title="refreshing ? '更新中…' : '更新'"
-      ><span class="refresh-icon" :class="{ spinning: refreshing }" aria-hidden="true">⟳</span><span class="sr-only">{{ refreshing ? '更新中…' : '更新' }}</span></button>
+      <span v-if="!twoPane && view === 'thread' && currentId" class="manual-refresh">
+        <button
+          class="ghost nav-refresh"
+          type="button"
+          :disabled="manualRefreshState === 'pending'"
+          @click="onManualRefresh"
+          :aria-label="manualRefreshState === 'pending' ? '更新中…' : '更新'"
+          :title="manualRefreshState === 'pending' ? '更新中…' : '更新'"
+        >
+          <span class="manual-refresh-icon" aria-hidden="true"><span>{{ manualRefreshIcon }}</span></span>
+          <span class="sr-only">{{ manualRefreshState === 'pending' ? '更新中…' : '更新' }}</span>
+        </button>
+        <span class="sr-only" role="status">{{ manualRefreshAnnouncement }}</span>
+        <span v-if="manualRefreshState === 'failure'" class="manual-refresh-error" aria-hidden="true">{{ manualRefreshFailed }}</span>
+      </span>
       <span class="nav-tabs" role="tablist" aria-label="画面切替">
         <button type="button" role="tab" :aria-selected="activeTab === 'translate'" :class="{ active: activeTab === 'translate' }" @click="goTab('translate')">翻訳</button>
         <button type="button" role="tab" :aria-selected="activeTab === 'requests'" :class="{ active: activeTab === 'requests' }" @click="goTab('requests')">依頼</button>
