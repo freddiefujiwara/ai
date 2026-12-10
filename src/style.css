@@ -2404,6 +2404,13 @@ a:focus-visible {
   contain-intrinsic-size: auto 56px;
 }
 
+/* ⋯ メニューは行からはみ出して開く。content-visibility: auto の
+   描画の封じ込め (paint containment) が行の外を切り取り、メニューの
+   ボタンが次の行に隠れて押せなくなるため、開いている間は外す。 */
+.request-item:has(.row-menu[open]) {
+  content-visibility: visible;
+}
+
 .bubble {
   animation: muse-fade-in 0.18s cubic-bezier(0, 0, 0.2, 1) both;
 }

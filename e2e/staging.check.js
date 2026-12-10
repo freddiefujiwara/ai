@@ -1546,8 +1546,11 @@ test("ai staging delete-all: clears each kind from its own screen only", async (
     .click();
   await expect(page.locator(".request-item")).toHaveCount(0);
   await expect(page.getByText("まだ会話がありません")).toBeVisible();
-  const deletedIds = sent.filter((s) => s.action === "delete").map((s) => s.body.id).sort();
-  expect(deletedIds).toEqual(["chat-all-1", "chat-all-2", "hist-all-1"]);
+  // The server deletes run in the background one by one, after the
+  // screen is already empty: wait for all of them to arrive.
+  await expect
+    .poll(() => sent.filter((s) => s.action === "delete").map((s) => s.body.id).sort())
+    .toEqual(["chat-all-1", "chat-all-2", "hist-all-1"]);
 });
 
 // Temporary access link (#share=<token>, same form as the other
