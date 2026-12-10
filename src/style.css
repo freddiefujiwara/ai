@@ -1711,6 +1711,13 @@ button.ghost.active {
   white-space: nowrap;
 }
 
+/* 左ペインではボタンが右寄りなので、ラベルは右揃えにして欄外へ
+   はみ出さないようにする。 */
+.req-sidebar .manual-refresh-error {
+  left: auto;
+  right: 0;
+}
+
 .refresh-icon {
   display: inline-block;
 }
