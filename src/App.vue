@@ -16,6 +16,7 @@ import {
   loadLocalList, saveLocalList, clearLocalList,
 } from './lib/localDb.js';
 import { waitStatus } from './lib/waitStatus.js';
+import { buildMeter } from './lib/meter.js';
 import { normalizeRequests, mergeMessages, threadTitle, statusLabel, shouldPoll, formatDateTime, displayTitle, normalizeEngine, engineLabel } from './lib/chat.js';
 import { loadEnginePref, saveEnginePref } from './lib/engine.js';
 import { GROQ_MODELS, loadGroqModelPref, saveGroqModelPref } from './lib/model.js';
@@ -937,6 +938,16 @@ const threadWaitChip = computed(() => {
     failed: !!failedSends.value[currentId.value],
   });
 });
+// 会話メーター (文脈量・累計コスト・経過時間)。表示のみで、
+// 自動で止めたりはしない。トークン数は本文からの推定。
+const threadMeter = computed(() => buildMeter({
+  messages: messages.value,
+  draft: draft.value,
+  engine: effectiveEngine.value,
+  groqModel: groqModel.value,
+  startedAt: currentRequest.value?.created_at || '',
+  now: nowMs.value,
+}));
 // 返信 (受信側) だけ Markdown として描くための HTML を用意する。
 // 送信文は従来どおりプレーンテキストのまま (html は null) で、
 // 翻訳依頼の送信文は指示を取り除いて原文だけを表示する。
@@ -3070,6 +3081,16 @@ onBeforeUnmount(() => {
         <span class="thread-title">{{ currentId ? title : '新しい依頼' }}</span>
         <span v-if="currentId" class="engine-chip" :class="currentEngine">{{ engineLabel(currentEngine) }}</span>
         <span v-if="threadWaitChip" class="status-chip thread-status" :class="threadWaitChip.kind">{{ threadWaitChip.label }}</span>
+        <div
+          class="thread-meter"
+          :class="{ warn: threadMeter.warn }"
+          role="status"
+          title="トークン数はメッセージ本文からの推定です（添付は含みません）。Groq のコストは無料枠利用のため有料単価での換算です。"
+        >
+          <span>{{ threadMeter.contextLabel }}</span>
+          <span>{{ threadMeter.costLabel }}</span>
+          <span>{{ threadMeter.elapsedLabel }}</span>
+        </div>
       </div>
       <div v-if="currentId && (editingTitle || confirmDeleteId === currentId)" class="thread-actions">
         <template v-if="editingTitle">
