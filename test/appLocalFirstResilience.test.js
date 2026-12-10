@@ -133,6 +133,23 @@ describe('リロードを挟んだ未送信キューの復元', () => {
     expect(db.outbox).toEqual([]);
   });
 
+  it('does not flush a persisted job until the saved session is confirmed by the server', async () => {
+    db.outbox = [{ key: 'paused', kind: 'answer', id: 'c1', engine: 'Muse', text: '保留中', round: 2, createdAt: 1 }];
+    let confirmList;
+    listRequests.mockReturnValue(new Promise((resolve) => { confirmList = resolve; }));
+    answer.mockResolvedValue({ ok: true, id: 'c1', status: 'pending', round: 2 });
+    window.history.pushState(null, '', '/ai/c1/muse');
+    mount();
+    await flushMany();
+    expect(loadOutbox).toHaveBeenCalled();
+    expect(answer).not.toHaveBeenCalled();
+    expect(db.outbox).toHaveLength(1);
+    confirmList({ ok: true, requests: [{ ...ROW }] });
+    await flushMany();
+    expect(answer).toHaveBeenCalledTimes(1);
+    expect(db.outbox).toEqual([]);
+  });
+
   it('前回の ask (仮ID) は、起動時に一覧へ仮会話として出し、送れたら本物のIDへ付け替える', async () => {
     db.outbox = [{ key: 'k2', kind: 'ask', tempId: 'local-abc-0001', engine: 'Muse', text: '新しい相談', round: 1, attempts: 0, nextAt: 0, createdAt: 1000 }];
     let serverRows = [];

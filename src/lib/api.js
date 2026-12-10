@@ -21,6 +21,7 @@ async function requestJson(url, init, { fetcher = fetch, retries = 1, retryDelay
     } finally {
       clearTimeout(timer);
     }
+    if (res.status === 401) throw new Error('unauthorized');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
     if (!data || data.ok !== true) {

@@ -174,7 +174,8 @@ export function dueOutboxEntries(entries, now = Date.now()) {
 // 次に flush を起こすまでの待ち時間 (ミリ秒)。起こすものが無ければ null。
 export function nextOutboxWakeMs(entries, now = Date.now()) {
   const waits = (Array.isArray(entries) ? entries : [])
-    .filter((e) => e && (Number(e.attempts) || 0) < OUTBOX_MAX_ATTEMPTS)
+    .filter((e) => e && (Number(e.attempts) || 0) < OUTBOX_MAX_ATTEMPTS
+      && !(e.kind === 'answer' && isTempId(e.id)))
     .map((e) => Math.max(0, (Number(e.nextAt) || 0) - now));
   return waits.length ? Math.min(...waits) : null;
 }

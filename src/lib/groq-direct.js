@@ -37,6 +37,7 @@ async function postToGas(apiUrl, body, fetcher) {
     headers: { 'Content-Type': 'text/plain;charset=utf-8' },
     body: JSON.stringify(body),
   });
+  if (res.status === 401) throw new Error('unauthorized');
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const data = await res.json();
   if (!data || data.ok !== true) {

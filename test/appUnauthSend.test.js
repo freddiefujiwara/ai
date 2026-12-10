@@ -10,7 +10,7 @@ vi.mock('../src/lib/api.js', () => ({
 }));
 
 import App from '../src/App.vue';
-import { ask, result, listRequests } from '../src/lib/api.js';
+import { ask, result, listRequests, shareLogin } from '../src/lib/api.js';
 
 let app;
 let el;
@@ -109,5 +109,83 @@ describe('未ログイン・期限切れでの送信', () => {
     expect(el.textContent).toContain('ログインの有効期限が切れました');
     expect(el.textContent).not.toContain('届かない依頼');
     expect(localStorage.getItem('ai:session:v1')).toBeNull();
+  });
+});
+
+describe('server-confirmed send readiness (dummy sessions only)', () => {
+  it('does not accept a new send while a saved session is being checked', async () => {
+    setSession('2999-01-01T00:00:00.000Z');
+    let confirmList;
+    const checking = new Promise((resolve) => { confirmList = resolve; });
+    listRequests.mockReturnValue(checking);
+    app = createApp(App);
+    app.mount(el);
+    await flush();
+    await openNewRequest();
+    typeAndSubmit('まだ送らない下書き');
+    await flush();
+    expect(ask).not.toHaveBeenCalled();
+    expect(window.location.pathname).not.toMatch(/local-/);
+    expect(el.querySelector('.composer .primary-btn').disabled).toBe(true);
+    expect(el.querySelector('.composer textarea').value).toBe('まだ送らない下書き');
+    confirmList({ ok: true, requests: [] });
+    await flush();
+    expect(el.querySelector('.composer .primary-btn').disabled).toBe(false);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('does not create a temporary conversation when the session cannot be confirmed', async () => {
+    setSession(null);
+    listRequests.mockRejectedValue(new TypeError('Failed to fetch'));
+    app = createApp(App);
+    app.mount(el);
+    await flush();
+    await openNewRequest();
+    typeAndSubmit('通信確認を待つ下書き');
+    await flush();
+    expect(ask).not.toHaveBeenCalled();
+    expect(window.location.pathname).not.toMatch(/local-/);
+    expect(el.querySelector('.composer textarea').value).toBe('通信確認を待つ下書き');
+    expect(el.textContent).toContain('ログイン状態を確認できませんでした');
+    expect(localStorage.getItem('ai:session:v1')).not.toBeNull();
+    listRequests.mockResolvedValue({ ok: true, requests: [] });
+    el.querySelector('.session-check-retry').click();
+    await flush();
+    expect(el.querySelector('.composer .primary-btn').disabled).toBe(false);
+    expect(ask).not.toHaveBeenCalled();
+  });
+
+  it('rechecks the actual time on submit even if the UI timer did not run', async () => {
+    setSession(new Date(Date.now() + 5_000).toISOString());
+    ask.mockResolvedValue({ ok: true, id: 'unexpected', status: 'pending' });
+    app = createApp(App);
+    app.mount(el);
+    await flush();
+    await openNewRequest();
+    vi.setSystemTime(Date.now() + 6_000);
+    typeAndSubmit('端末復帰直後の下書き');
+    await flush();
+    expect(ask).not.toHaveBeenCalled();
+    expect(window.location.pathname).not.toMatch(/local-/);
+    expect(el.querySelector('.composer textarea').value).toBe('端末復帰直後の下書き');
+  });
+
+  it('restores a rejected new send to the new-request draft after signing in again', async () => {
+    setSession('2999-01-01T00:00:00.000Z');
+    ask.mockRejectedValue(new Error('unauthorized'));
+    shareLogin.mockResolvedValue({ ok: true, sessionToken: 'fresh-dummy', expiresAt: '2999-01-01T00:00:00.000Z' });
+    app = createApp(App);
+    app.mount(el);
+    await flush();
+    await openNewRequest();
+    typeAndSubmit('再ログイン後の下書き');
+    await flush();
+    expect(el.querySelector('.composer')).toBeNull();
+    expect(window.location.pathname).not.toMatch(/local-/);
+    window.history.replaceState(null, '', window.location.pathname + '#share=dummy-link');
+    window.dispatchEvent(new Event('hashchange'));
+    await flush();
+    expect(el.querySelector('.composer textarea').value).toBe('再ログイン後の下書き');
+    expect(ask).toHaveBeenCalledTimes(1);
   });
 });

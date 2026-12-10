@@ -119,6 +119,26 @@ describe('chat via direct Groq calls', () => {
     expect(window.location.pathname).toBe('/ai/c1/groq/120b');
   });
 
+  it('does not show a locally generated answer as delivered if auth rejects its registration', async () => {
+    groqFake.chat.mockResolvedValue('未同期の回答');
+    let rejectRegister;
+    groqFake.register.mockReturnValue(new Promise((_resolve, reject) => { rejectRegister = reject; }));
+    await mountApp();
+    await openNewGroqThread();
+    setDraft('同期を確認する質問');
+    await flush();
+    el.querySelector('.composer .primary-btn').click();
+    await flush();
+    expect(groqFake.register).toHaveBeenCalledTimes(1);
+    expect(bubbleTexts()).not.toContain('未同期の回答');
+    rejectRegister(new Error('unauthorized'));
+    await flush();
+    expect(el.textContent).toContain('もう一度ログインしてください');
+    expect(window.location.pathname).not.toMatch(/local-/);
+    expect(ask).not.toHaveBeenCalled();
+    expect(answer).not.toHaveBeenCalled();
+  });
+
   it('continuation: past exchanges are sent as context and register appends to the same conversation', async () => {
     const thread = {
       id: 'g1', status: 'replied', round: 1, engine: 'groq',
