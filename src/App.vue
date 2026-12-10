@@ -90,14 +90,14 @@ const shareLinkError = ref('');
 const shareLinkCopied = ref(false);
 const shareLinkInputEl = ref(null);
 
-// 起動直後のデフォルト画面は翻訳パネル。会話の深リンクで開いた
-// 場合は onMounted / ログイン完了後にその会話へ切り替える。
-// 開いた URL が新しい依頼 (/ai/new) を指すなら、
-// 最初の描画からその画面にする。一覧の取得 (遅いことがある) を
-// 待つ間だけ翻訳画面が出る、という深リンクの不具合を防ぐ。
+// 起動直後のデフォルト画面は翻訳パネル。開いた URL が会話の深リンク
+// (または新しい依頼 /ai/new) を指すなら、最初の描画からスレッド側の
+// 画面にする。会話の内容は端末の保存分から即表示し (onMounted)、
+// 一覧の取得 (遅いことがある) を待つ間だけ翻訳画面が出る、という
+// 深リンクの不具合を防ぐ。
 function initialView() {
   const r = readRoute();
-  if (r.view === 'new') return 'thread';
+  if (r.view === 'new' || r.threadId) return 'thread';
   return 'translate';
 }
 // デスクトップ幅 (900px以上) では「依頼」を2ペイン (左: 一覧 / 右: 会話)
@@ -983,10 +983,6 @@ async function onCredential(response) {
   try {
     const data = await exchangeSession(response.credential);
     adoptSession(data);
-    const navSeq = threadLoadSeq;
-    await loadList();
-    void resumeOutbox();
-    if (threadLoadSeq !== navSeq) return;
     // 深リンクで来てログインした場合は、その会話を直接開く。
     // それ以外は、保持していた URL の画面・選択状態を反映する。
     const id = pendingThreadId || routeThreadId();
@@ -994,9 +990,21 @@ async function onCredential(response) {
     pendingThreadId = null;
     pendingRoute = null;
     if (id) {
+      // 深リンク: 一覧の取得 (遅いことがある) を待たず、端末の
+      // 保存分から会話を先に開く。一覧と未送信キューは背景で処理。
       if (route.model) groqModel.value = route.model;
-      await openThread(id, { push: false });
+      const opening = openThread(id, { push: false });
+      void resumeOutbox();
+      void loadList();
+      await opening;
     } else {
+      // 一覧の取得を待つ間に、利用者が先にタブや会話を押すことがある。
+      // 画面遷移は必ず threadLoadSeq を進めるので、取得前後で値が
+      // 変わっていたら、起動時の URL を上書きせず利用者の操作を残す。
+      const navSeq = threadLoadSeq;
+      await loadList();
+      void resumeOutbox();
+      if (threadLoadSeq !== navSeq) return;
       await applyScreenRoute(route, { reloadList: false });
       syncUrl(false);
     }
@@ -1052,6 +1060,15 @@ async function handleShareLogin(shareToken) {
     }
     resetGroqClient();
     adoptSession(data, 'share');
+    if (threadId) {
+      // 深リンク: 一覧の取得 (遅いことがある) を待たず、端末の
+      // 保存分から会話を先に開く。一覧と未送信キューは背景で処理。
+      const opening = applyInitialRoute(route, threadId);
+      void resumeOutbox();
+      void loadList();
+      await opening;
+      return;
+    }
     const navSeq = threadLoadSeq;
     await loadList();
     void resumeOutbox();
@@ -2553,18 +2570,23 @@ onMounted(async () => {
         listLoadedOnce.value = true;
       }
     } catch { /* IndexedDB が使えなければ従来どおりサーバーの応答を待つ */ }
-    // 一覧の取得を待つ間に、利用者が先にタブや会話を押すことがある。
-    // 画面遷移は必ず threadLoadSeq を進めるので、取得前後で値が
-    // 変わっていたら、起動時の URL を上書きせず利用者の操作を残す。
-    const navSeq = threadLoadSeq;
-    await loadList();
-    void resumeOutbox();
-    if (threadLoadSeq !== navSeq) return;
     if (initialId && session.value) {
-      // 深リンク: URLの会話を直接開く (最下部スクロール込み)。
+      // 深リンク: 一覧の取得 (遅いことがある) を待たず、端末に
+      // 保存した会話を先に開いて即表示する (最下部スクロール込み)。
+      // 一覧と未送信キューは背景で処理する。
       if (initialRoute.model) groqModel.value = initialRoute.model;
-      await openThread(initialId, { push: false });
+      const opening = openThread(initialId, { push: false });
+      void resumeOutbox();
+      void loadList();
+      await opening;
     } else if (session.value) {
+      // 一覧の取得を待つ間に、利用者が先にタブや会話を押すことがある。
+      // 画面遷移は必ず threadLoadSeq を進めるので、取得前後で値が
+      // 変わっていたら、起動時の URL を上書きせず利用者の操作を残す。
+      const navSeq = threadLoadSeq;
+      await loadList();
+      void resumeOutbox();
+      if (threadLoadSeq !== navSeq) return;
       // URL が指す画面・選択状態で開き、現在の状態を URL へ
       // replaceState で反映する (パラメータ無しの /ai/ は翻訳画面)。
       await applyScreenRoute(initialRoute, { reloadList: false });
