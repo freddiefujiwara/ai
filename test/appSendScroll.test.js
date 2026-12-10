@@ -94,7 +94,7 @@ function watchPins(pins) {
 
 // ユーザーが上へスクロールして過去を読んでいる状態にする
 // (最新の吹き出しが入力欄より下に見えている = 最新ではない)。
-function scrollUpAwayFromLatest() {
+function scrollUpAwayFromLatest(isAtBottom = () => false) {
   const proto = Element.prototype;
   const orig = proto.getBoundingClientRect;
   proto.getBoundingClientRect = function () {
@@ -102,7 +102,9 @@ function scrollUpAwayFromLatest() {
       return { top: 100, bottom: 160, left: 0, right: 0, width: 0, height: 60 };
     }
     if (this.classList && this.classList.contains('bubble')) {
-      return { top: 900, bottom: 1000, left: 0, right: 0, width: 0, height: 100 };
+      return isAtBottom()
+        ? { top: 0, bottom: 100, left: 0, right: 0, width: 0, height: 100 }
+        : { top: 900, bottom: 1000, left: 0, right: 0, width: 0, height: 100 };
     }
     return { top: 0, bottom: 0, left: 0, right: 0, width: 0, height: 0 };
   };
@@ -117,7 +119,8 @@ describe('scroll follows only a confirmed send', () => {
     await openThread();
     await vi.advanceTimersByTimeAsync(3000); // 着地の追従を終わらせる
     await flush();
-    const restore = scrollUpAwayFromLatest();
+    pins.length = 0;
+    const restore = scrollUpAwayFromLatest(() => pins.length > 0);
     await flush();
     const toLatest = () => el.querySelector('.to-latest');
     expect(toLatest()).toBeTruthy(); // 「↓ 最新へ」が出ている
@@ -134,6 +137,36 @@ describe('scroll follows only a confirmed send', () => {
     expect(toLatest()).toBeFalsy();
     restore();
     unwatch();
+  });
+
+  it('holds latest briefly across layout changes, until the reader scrolls', async () => {
+    const pins = [];
+    const unwatch = watchPins(pins);
+    await openThread();
+    await vi.advanceTimersByTimeAsync(3000);
+    await flush();
+    const restore = scrollUpAwayFromLatest(() => pins.length > 0);
+    try {
+      pins.length = 0;
+      await flush();
+      answer.mockResolvedValue({ ok: true, id: 'c1', status: 'pending', round: 2 });
+      result.mockImplementation(() => new Promise(() => {}));
+      setDraft('高さが変わっても最新を表示する');
+      await flush();
+      el.querySelector('.composer .primary-btn').click();
+      await flush();
+      expect(pins.length).toBeGreaterThan(0);
+      pins.length = 0;
+      await vi.advanceTimersByTimeAsync(210);
+      expect(pins.length).toBeGreaterThan(0);
+      pins.length = 0;
+      window.dispatchEvent(new Event('wheel'));
+      await vi.advanceTimersByTimeAsync(1500);
+      expect(pins).toEqual([]);
+    } finally {
+      restore();
+      unwatch();
+    }
   });
 
   it('keeps the reading position when the send ultimately fails', async () => {

@@ -511,6 +511,7 @@ let threadRefreshSeq;
 // 読み込み中表示もその場で解除する (遷移先に残さない)。
 let threadLoadSeq = 0;
 function invalidateThreadLoad() {
+  stopLanding();
   threadLoadSeq += 1;
   threadLoading.value = false;
 }
@@ -1876,7 +1877,16 @@ async function scrollToLatest() {
 // 更新では呼ばれない。
 async function followSentMessage() {
   if (view.value !== 'thread') return;
-  await scrollToLatest();
+  const seq = threadLoadSeq;
+  const id = currentId.value;
+  const candidate = session.value;
+  await nextTick();
+  if (session.value !== candidate || seq !== threadLoadSeq || currentId.value !== id || view.value !== 'thread') return;
+  pinToLatest();
+  updateAtLatest();
+  // キーボードの開閉や送信後の取り直しで表示範囲が変わっても、
+  // 自分でスクロールを始めるまでは短時間だけ最新位置を保つ。
+  holdLanding(seq, { sent: true });
 }
 
 // 会話を開いた直後の着地位置を安定させる。画像・フォント・読み込み表示の
@@ -1884,12 +1894,15 @@ async function followSentMessage() {
 // だけでは最新からずれる。開いてから少しの間は、高さが変わるたびに
 // 最新へ戻し直す。ユーザーが自分で触って動かしたら、その時点でやめる。
 let landingCleanup = null;
+let landingAfterSend = false;
 function stopLanding() {
+  landingAfterSend = false;
   if (landingCleanup) { landingCleanup(); landingCleanup = null; }
 }
-function holdLanding(seq, ms = 1500) {
+function holdLanding(seq, { sent = false, ms = 1500 } = {}) {
   stopLanding();
   if (typeof window === 'undefined') return;
+  landingAfterSend = sent;
   const stillThis = () => seq === threadLoadSeq && view.value === 'thread';
   const repin = () => { if (stillThis()) { pinToLatest(); updateAtLatest(); } };
   const timers = [0, 80, 200, 400, 800, ms].map((t) => setTimeout(repin, t));
@@ -1903,6 +1916,9 @@ function holdLanding(seq, ms = 1500) {
     const msgs = messagesEl();
     if (msgs) { ro.observe(msgs); Array.from(msgs.children).forEach((c) => ro.observe(c)); }
   }
+  // 取り直しで追加された吹き出しの画像も対象にする。
+  const msgEl = messagesEl();
+  if (sent && msgEl) msgEl.addEventListener('load', repin, true);
   const touch = () => stopLanding();
   window.addEventListener('touchstart', touch, { passive: true, once: true });
   window.addEventListener('wheel', touch, { passive: true, once: true });
@@ -1911,6 +1927,7 @@ function holdLanding(seq, ms = 1500) {
     timers.forEach(clearTimeout);
     clearTimeout(end);
     if (ro) ro.disconnect();
+    if (sent && msgEl) msgEl.removeEventListener('load', repin, true);
     window.removeEventListener('touchstart', touch);
     window.removeEventListener('wheel', touch);
   };
@@ -1925,6 +1942,7 @@ watch(() => displayMessages.value.length, async (n, prev) => {
 // (深リンク起動・ログイン直後・popstate)。存在しない会話だった場合は
 // エラーを一覧側に出し、URLも一覧へ戻す (リトライはしない)。
 async function openThread(id, { push = true } = {}) {
+  stopLanding();
   drawerOpen.value = false;
   const seq = ++threadLoadSeq;
   // 前回の内容があればそれを表示したまま背景で取り直す。読み込み表示は
@@ -2156,17 +2174,17 @@ function syncThreadPolling(status) {
     : status === 'replied' && currentEngine.value === 'instinct' ? 15_000
       : 0;
   if (ms === 0) {
-    stopPolling();
+    stopPolling({ preserveSendLanding: true });
     return;
   }
   if (pollTimer && pollIntervalMs === ms) return;
-  stopPolling();
+  stopPolling({ preserveSendLanding: true });
   pollIntervalMs = ms;
   pollTimer = setInterval(pollThread, ms);
 }
 
-function stopPolling() {
-  stopLanding();
+function stopPolling({ preserveSendLanding = false } = {}) {
+  if (!preserveSendLanding || !landingAfterSend) stopLanding();
   if (pollTimer) {
     clearInterval(pollTimer);
     pollTimer = null;
@@ -2650,7 +2668,7 @@ async function send() {
         clearDraftFor(sendKey);
         // Groq 直接経路は回答まで届いた時点で送信成功とみなせるので、
         // 「最新へ」と同じ位置へ移す。
-        void followSentMessage();
+        if (session.value === candidate && sendSeq === threadLoadSeq) void followSentMessage();
         return;
       }
       dropOptimisticOut();
