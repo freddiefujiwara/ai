@@ -52,9 +52,41 @@ afterEach(() => {
 });
 
 describe('failed send', () => {
-  it('shows the reason and a 再送 button that sends the same text again', async () => {
+  it('auto-resends a transient failure in the background', async () => {
+    // 1回目だけ失敗: バックオフ (2s) 後の自動再送で成功し、失敗表示は出ない。
     answer.mockRejectedValueOnce(new Error('HTTP 503'));
     answer.mockResolvedValueOnce({ ok: true, id: 'c1', status: 'pending', round: 2 });
+    app = createApp(App);
+    app.mount(el);
+    await flush();
+    [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
+    await flush();
+    el.querySelector('.nav-menu').click();
+    await flush();
+    el.querySelector('.request-row').click();
+    await flush();
+    await flush();
+
+    const ta = el.querySelector('.composer textarea');
+    ta.value = '続きの質問';
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+    el.querySelector('.composer').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    for (let i = 0; i < 4; i += 1) await flush();
+    expect(answer).toHaveBeenCalledTimes(1);
+    expect(el.querySelector('.send-failed')).toBeNull();
+    // 文は出たまま、入力欄は空のまま。2秒後の自動再送で届く。
+    const bubbles = [...el.querySelectorAll('.bubble')].map((b) => b.textContent).join('\n');
+    expect(bubbles).toContain('続きの質問');
+    expect(el.querySelector('.composer textarea').value).toBe('');
+    await vi.advanceTimersByTimeAsync(2000);
+    for (let i = 0; i < 4; i += 1) await flush();
+    expect(answer).toHaveBeenCalledTimes(2);
+    expect(answer.mock.calls[1][2]).toBe('続きの質問');
+    expect(el.querySelector('.send-failed')).toBeNull();
+  });
+
+  it('shows the reason and a 再送 button that sends the same text again', async () => {
+    answer.mockRejectedValue(new Error('HTTP 503'));
     app = createApp(App);
     app.mount(el);
     await flush();
@@ -72,7 +104,12 @@ describe('failed send', () => {
     ta.dispatchEvent(new Event('input', { bubbles: true }));
     el.querySelector('.composer').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     for (let i = 0; i < 4; i += 1) await flush();
-    // retry delay of the API wrapper is mocked away (answer is a mock).
+    // 自動再送 (2s, 4s, 8s, 16s) がすべて失敗すると、失敗表示に変わる。
+    for (const ms of [2000, 4000, 8000, 16000]) {
+      await vi.advanceTimersByTimeAsync(ms);
+      await flush();
+    }
+    expect(answer).toHaveBeenCalledTimes(5);
     const box = el.querySelector('.send-failed');
     expect(box).not.toBeNull();
     expect(box.textContent).toContain('一時的');
@@ -82,10 +119,11 @@ describe('failed send', () => {
     const ta2 = el.querySelector('.composer textarea');
     ta2.value = '';
     ta2.dispatchEvent(new Event('input', { bubbles: true }));
+    answer.mockResolvedValue({ ok: true, id: 'c1', status: 'pending', round: 2 });
     el.querySelector('.send-retry').click();
     for (let i = 0; i < 4; i += 1) await flush();
-    expect(answer).toHaveBeenCalledTimes(2);
-    expect(answer.mock.calls[1][2]).toBe('続きの質問');
+    expect(answer).toHaveBeenCalledTimes(6);
+    expect(answer.mock.calls[5][2]).toBe('続きの質問');
     expect(el.querySelector('.send-failed')).toBeNull();
   });
 });

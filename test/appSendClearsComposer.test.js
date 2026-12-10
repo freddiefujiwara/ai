@@ -202,6 +202,11 @@ describe('送信と入力欄', () => {
     await flush();
     submit();
     for (let i = 0; i < 10; i += 1) await flush();
+    // 自動再送 (2s, 4s, 8s, 16s) がすべて失敗すると、文と添付が入力欄へ戻る。
+    for (const ms of [2000, 4000, 8000, 16000]) {
+      await vi.advanceTimersByTimeAsync(ms);
+      await flush();
+    }
     expect(el.querySelector('.composer textarea').value).toBe('この画面を見て');
     expect(el.querySelectorAll('.attach-thumb')).toHaveLength(1);
     expect(el.querySelector('.thread-screen .send-failed').textContent).toContain('送信できませんでした');
@@ -209,7 +214,8 @@ describe('送信と入力欄', () => {
     ask.mockImplementation(async () => ({ ok: true, id: 'new-1', status: 'pending', round: 1, engine: 'Muse' }));
     submit();
     for (let i = 0; i < 10; i += 1) await flush();
-    expect(ask).toHaveBeenCalledTimes(2);
+    // 5回の自動再送 + 手動の再送で、計6回送ったことになる。
+    expect(ask).toHaveBeenCalledTimes(6);
     expect(el.querySelector('.composer textarea').value).toBe('');
     expect(el.querySelectorAll('.attach-thumb')).toHaveLength(0);
   });

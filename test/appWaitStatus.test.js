@@ -99,6 +99,11 @@ describe('wait status', () => {
     ta.dispatchEvent(new Event('input', { bubbles: true }));
     el.querySelector('.composer').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     for (let i = 0; i < 4; i += 1) await flush();
+    // 自動再送 (2s, 4s, 8s, 16s) がすべて失敗すると「失敗」になる。
+    for (const ms of [2000, 4000, 8000, 16000]) {
+      await vi.advanceTimersByTimeAsync(ms);
+      await flush();
+    }
     expect(el.querySelector('.thread-status').textContent.trim()).toBe('失敗');
     expect(el.querySelector('.thread-status').classList.contains('failed')).toBe(true);
   });

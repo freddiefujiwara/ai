@@ -78,19 +78,28 @@ function setDraft(text) {
 
 
 describe('send shows the message at once and keeps the list current', () => {
-  it('shows the sent text while ask is still pending, and drops it when ask fails', async () => {
+  it('shows the sent text at once, keeps it while auto-resending, and drops it when all retries fail', async () => {
     await openThread(async () => ({ ok: true, id: 'c1', status: 'replied', round: 1, title: '', messages: FIRST.map((m) => ({ ...m })) }));
-    let rejectAnswer;
-    answer.mockImplementation(() => new Promise((_, rej) => { rejectAnswer = rej; }));
+    answer.mockRejectedValue(new Error('boom'));
     setDraft('送信中に見える文');
     await flush();
     el.querySelector('.composer .primary-btn').click();
     await flush();
-    expect(el.querySelector('.composer .primary-btn').textContent).toContain('送信中');
+    // 送信の応答を待たず、文はすぐ会話に出る (入力欄はその場で空)。
     const during = [...el.querySelectorAll('.bubble')].map((b) => b.textContent).join('\n');
     expect(during).toContain('送信中に見える文');
-    rejectAnswer(new Error('boom'));
+    expect(el.querySelector('.composer textarea').value).toBe('');
+    // 自動再送 (2s, 4s, 8s, 16s のバックオフ) のあいだも文は残る。
+    for (const ms of [2000, 4000, 8000]) {
+      await vi.advanceTimersByTimeAsync(ms);
+      await flush();
+      const retrying = [...el.querySelectorAll('.bubble')].map((b) => b.textContent).join('\n');
+      expect(retrying).toContain('送信中に見える文');
+    }
+    // 5回目の失敗で諦める: 文は下書きへ戻り、仮表示は消える。
+    await vi.advanceTimersByTimeAsync(16000);
     await flush();
+    expect(answer).toHaveBeenCalledTimes(5);
     const after = [...el.querySelectorAll('.bubble')].map((b) => b.textContent).join('\n');
     expect(after).not.toContain('送信中に見える文');
     expect(el.textContent).toContain('送信できませんでした');
