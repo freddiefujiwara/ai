@@ -41,6 +41,25 @@ const BASE_URL = import.meta.env.BASE_URL;
 const appBase = listPath(BASE_URL);
 
 const session = ref(null);
+// キャッシュを表示できる状態と、送信可能な状態を分ける。
+// 保存済みの期限だけでなく、同じセッションのサーバー応答を使う。
+const sessionCheck = ref('checking');
+const sessionConfirmedAt = ref(null);
+const SESSION_CONFIRM_MAX_MS = 60_000;
+let sessionCheckEpoch = 0;
+function resetSessionCheck() {
+  sessionCheckEpoch += 1;
+  sessionCheck.value = 'checking';
+  sessionConfirmedAt.value = null;
+}
+function confirmSession(candidate, epoch) {
+  if (session.value !== candidate || sessionCheckEpoch !== epoch) return;
+  const now = Date.now();
+  nowMs.value = now;
+  sessionConfirmedAt.value = now;
+  sessionCheck.value = 'confirmed';
+  void flushOutbox();
+}
 // Groq 直接呼び出しのクライアント (lib/groq-direct.js)。鍵の
 // 取得・メモリ保持はモジュール側が担う。セッショントークンに
 // 紐づくため、トークンが変わったら作り直す。
@@ -316,7 +335,8 @@ watch(draft, () => { void nextTick(resizeComposer); });
 watch([view, currentId], () => { void nextTick(resizeComposer); });
 
 async function addAttachmentFiles(files) {
-  if (!session.value) return;
+  nowMs.value = Date.now();
+  if (!canSend.value) return;
   attachError.value = '';
   for (const file of files) {
     if (attachments.value.length >= ATTACH_MAX_COUNT) {
@@ -694,6 +714,8 @@ const title = computed(() => {
   return threadTitle(forTitle, currentRequest.value?.created_at);
 });
 const isPending = computed(() => shouldPoll(currentStatus.value));
+const awaitingDelivery = computed(() => !!currentId.value && outboxEntries.value.some((job) =>
+  (job.kind === 'ask' ? job.tempId : job.id) === currentId.value));
 
 // 送信に失敗した会話 (キーは会話ID、新規は NEW_DRAFT_KEY) の、理由と
 // 送ろうとした内容。「再送」で同じ内容をもう一度送る。
@@ -701,7 +723,7 @@ const failedSends = ref({});
 const currentFailedSend = computed(() => failedSends.value[currentId.value || NEW_DRAFT_KEY] || null);
 function resendFailed() {
   const f = currentFailedSend.value;
-  if (!f || sending.value) return;
+  if (!f || sending.value || !canSend.value) return;
   draft.value = f.text;
   attachments.value = f.atts;
   void send();
@@ -715,6 +737,7 @@ function resendFailed() {
 // そのままメモリだけで動く (従来と同じ寿命)。
 const outboxEntries = ref([]);
 let outboxLoaded = false;
+let outboxLoadPromise = null;
 let outboxFlushing = false;
 let outboxWakeTimer = null;
 
@@ -741,64 +764,97 @@ function seedOutboxEchoes() {
   }
 }
 
-// 起動時・ログイン直後の再開。キューを読み、表示へ反映してから送る。
+// 読み込みと新規キュー追加が競合して、書いた依頼を上書きしない。
+function ensureOutboxLoaded() {
+  if (!outboxLoadPromise) {
+    outboxLoadPromise = (async () => {
+      try { outboxEntries.value = await loadOutbox(); } catch { outboxEntries.value = []; }
+      if (session.value) seedOutboxEchoes();
+      outboxLoaded = true;
+    })();
+  }
+  return outboxLoadPromise;
+}
+
+// 起動時・ログイン直後の再開。認証が確認できるまではキューを送らない。
 async function resumeOutbox() {
   if (!session.value) return;
-  if (!outboxLoaded) {
-    outboxLoaded = true;
-    try {
-      outboxEntries.value = await loadOutbox();
-    } catch {
-      outboxEntries.value = [];
-    }
-    seedOutboxEchoes();
-  }
+  await ensureOutboxLoaded();
   void flushOutbox();
   void resumeDeletes();
 }
 
 function scheduleOutboxWake() {
   if (outboxWakeTimer) { clearTimeout(outboxWakeTimer); outboxWakeTimer = null; }
+  if (!canSend.value) return;
   const wait = nextOutboxWakeMs(outboxEntries.value);
   if (wait === null) return;
   outboxWakeTimer = setTimeout(() => { outboxWakeTimer = null; void flushOutbox(); }, wait);
 }
 
 async function flushOutbox() {
-  if (outboxFlushing || !session.value) return;
+  if (outboxFlushing || !outboxLoaded || !session.value) return;
+  nowMs.value = Date.now();
+  if (!canSend.value) {
+    // 保留中の送信は認証を取り直してから再開する。
+    if (!sessionExpired.value && !shareExchanging.value && sessionCheck.value === 'confirmed'
+      && dueOutboxEntries(outboxEntries.value).length) retrySessionCheck();
+    return;
+  }
+  const candidate = session.value;
   outboxFlushing = true;
   try {
-    for (;;) {
+    while (session.value === candidate) {
+      nowMs.value = Date.now();
+      if (!canSend.value) break;
       const due = dueOutboxEntries(outboxEntries.value);
       if (!due.length) break;
-      const action = await processOutboxJob(due[0]);
+      const action = await processOutboxJob(due[0], candidate);
       if (action === 'stop') break;
     }
   } finally {
     outboxFlushing = false;
-    scheduleOutboxWake();
+    if (session.value && (session.value !== candidate || !canSend.value)) {
+      void flushOutbox();
+    } else {
+      scheduleOutboxWake();
+    }
   }
 }
 
-async function processOutboxJob(job) {
+async function processOutboxJob(job, candidate) {
   try {
     const opts = {};
     if (job.engine === 'groq' && job.model) opts.model = job.model;
     if (job.attachments && job.attachments.length) opts.attachments = job.attachments.map((a) => ({ fileId: a.fileId }));
     const data = job.kind === 'ask'
-      ? await ask(session.value.token, job.text, job.engine, opts)
-      : await answer(session.value.token, job.id, job.text, opts);
+      ? await ask(candidate.token, job.text, job.engine, opts)
+      : await answer(candidate.token, job.id, job.text, opts);
+    // 受理済みは別セッションへ再送しないが、旧画面へ反映もしない。
     outboxEntries.value = removeOutboxEntry(outboxEntries.value, job.key);
     persistOutbox();
+    if (session.value !== candidate) {
+      // 会話の切り替えは行わず、依存する続きに確定済みの ID だけ渡す。
+      if (job.kind === 'ask') {
+        outboxEntries.value = outboxEntries.value.map((j) =>
+          j.kind === 'answer' && j.id === job.tempId ? { ...j, id: data.id } : j);
+        persistOutbox();
+      }
+      return 'stop';
+    }
     completeOutboxJob(job, data);
     return 'continue';
   } catch (e) {
+    if (session.value && session.value !== candidate) {
+      // 旧セッションへの拒否を新セッションの失敗として扱わない。
+      return 'stop';
+    }
     if (e && e.message === 'unauthorized') {
       // 認証拒否は再送しても通らない。楽観表示を巻き戻し、文を
       // 下書きへ戻して送信失敗として残してから、サインイン画面へ
       // 倒す (送れたように見えたまま届かない状態を作らない)。
-      failOutboxJob(job, e, false);
-      handleAuthFailure(e);
+      failOutboxJob(job, e, false, { authRejected: true });
+      handleAuthFailure(e, candidate);
       return 'stop';
     }
     const attempts = (Number(job.attempts) || 0) + 1;
@@ -883,7 +939,7 @@ function completeOutboxJob(job, data) {
 
 // 自動再送を諦めたとき。手元の仮表示を外し、文と添付を下書きへ
 // 戻して「送信失敗」を出す (従来の送信失敗と同じ見え方)。
-function failOutboxJob(job, e, tooLong) {
+function failOutboxJob(job, e, tooLong, { authRejected = false } = {}) {
   outboxEntries.value = removeOutboxEntry(outboxEntries.value, job.key);
   persistOutbox();
   const failKey = job.kind === 'ask' ? job.tempId : job.id;
@@ -899,16 +955,44 @@ function failOutboxJob(job, e, tooLong) {
     }
     if (blocked.length) persistOutbox();
   }
+  // 認証で拒否された新規依頼はサーバーに存在しない。仮IDの URL
+  // ではなく新規画面へ戻し、再ログインでも開ける下書きにする。
+  const resetNew = authRejected && job.kind === 'ask';
+  const restoreKey = resetNew ? NEW_DRAFT_KEY : failKey;
   const atts = job.attachments || [];
-  if (!draftStore.get(failKey)) draftStore.set(failKey, job.text);
-  if (atts.length && !attachmentStore.get(failKey)) attachmentStore.set(failKey, atts);
-  if (currentDraftKey() === failKey) {
-    if (!draft.value) draft.value = job.text;
+  const rejectedRoute = resetNew && routeThreadId() === failKey;
+  if (resetNew && currentId.value === failKey) {
+    openNew();
+    applyNewRoute({ ...readRoute(), engine: job.engine, model: job.model });
+  }
+  if (rejectedRoute) {
+    replaceUrl(buildRouteUrl({ base: BASE_URL, view: 'new', engine: job.engine, model: job.model }));
+    if (!session.value) {
+      pendingThreadId = null;
+      pendingRoute = readRoute();
+    }
+  }
+  const laterText = resetNew ? (draftStore.get(failKey) || '') : '';
+  const restoredText = laterText && laterText !== job.text ? `${job.text}\n\n${laterText}` : job.text;
+  if (!draftStore.get(restoreKey)) draftStore.set(restoreKey, restoredText);
+  else if (resetNew && !draftStore.get(restoreKey).includes(restoredText)) {
+    draftStore.set(restoreKey, `${restoredText}\n\n${draftStore.get(restoreKey)}`);
+    if (currentDraftKey() === restoreKey) draft.value = draftStore.get(restoreKey);
+  }
+  if (atts.length && !attachmentStore.get(restoreKey)) attachmentStore.set(restoreKey, atts);
+  if (currentDraftKey() === restoreKey) {
+    if (!draft.value) draft.value = restoredText;
     if (!attachments.value.length && atts.length) attachments.value = atts;
   }
-  failedSends.value[failKey] = {
+  if (resetNew) {
+    requests.value = requests.value.filter((r) => r.id !== failKey);
+    threadCache.delete(failKey);
+    deleteLocalThread(failKey).catch(() => {});
+  }
+  if (authRejected && !session.value) stashDrafts();
+  failedSends.value[restoreKey] = {
     reason: sendErrorReason(e),
-    text: job.text,
+    text: draftStore.get(restoreKey),
     atts,
     tooLong: !!tooLong,
   };
@@ -940,7 +1024,23 @@ const sessionExpired = computed(() => {
   const exp = Date.parse(session.value.expiresAt);
   return !Number.isNaN(exp) && exp <= nowMs.value;
 });
-const canSend = computed(() => !!session.value && !sessionExpired.value);
+const canSend = computed(() => !!session.value && !shareExchanging.value && !sessionExpired.value
+  && sessionConfirmedAt.value !== null && nowMs.value - sessionConfirmedAt.value < SESSION_CONFIRM_MAX_MS
+  && nowMs.value >= sessionConfirmedAt.value);
+const sendCheckText = computed(() => {
+  if (canSend.value || sessionExpired.value) return '';
+  if (shareExchanging.value) return 'ログイン状態を更新しています。';
+  if (sessionCheck.value === 'checking') return 'ログイン状態を確認しています。';
+  if (sessionCheck.value === 'failed') return 'ログイン状態を確認できませんでした。通信を確認して、もう一度お試しください。';
+  return '送信するにはログイン状態を再確認してください。';
+});
+function retrySessionCheck() {
+  if (!session.value || shareExchanging.value) return;
+  nowMs.value = Date.now();
+  if (sessionExpired.value) return;
+  resetSessionCheck();
+  void loadList({ background: true });
+}
 function waitChip(r) {
   return waitStatus({
     status: r.status,
@@ -1016,7 +1116,9 @@ async function copyReply(m, i) {
 function adoptSession(data, role) {
   const s = { token: data.sessionToken, role: role || data.role || 'owner', expiresAt: data.expiresAt || null };
   saveSession(s);
+  resetSessionCheck();
   session.value = s;
+  confirmSession(session.value, sessionCheckEpoch);
   seenMap.value = loadSeen();
 }
 
@@ -1147,6 +1249,7 @@ async function handleShareLogin(shareToken) {
     }
   } finally {
     shareExchanging.value = false;
+    if (session.value) void resumeOutbox();
   }
 }
 
@@ -1229,8 +1332,15 @@ function renderSigninButton() {
   else window.addEventListener('load', render, { once: true });
 }
 
-function handleAuthFailure(e) {
+function handleAuthFailure(e, candidate = session.value) {
   if (e && e.message === 'unauthorized') {
+    // 古い通信の拒否で、再ログインで取得したセッションを消さない。
+    if (!candidate || session.value !== candidate) return true;
+    pendingThreadId = routeThreadId();
+    pendingRoute = readRoute();
+    stashDrafts();
+    resetSessionCheck();
+    invalidateThreadLoad();
     clearSession();
     session.value = null;
     requests.value = [];
@@ -1242,6 +1352,7 @@ function handleAuthFailure(e) {
     clearIssuedShareLink();
     view.value = 'translate';
     stopPolling();
+    stopTranslatePolling();
     bootError.value = 'ログインの有効期限が切れました。もう一度ログインしてください。';
     nextTick(renderSigninButton);
     return true;
@@ -1250,6 +1361,14 @@ function handleAuthFailure(e) {
 }
 
 function signOut() {
+  // 期限切れから案内どおりログアウトした場合も、下書きと開いていた画面を守る。
+  nowMs.value = Date.now();
+  const expired = sessionExpired.value;
+  if (expired) {
+    handleAuthFailure(new Error('unauthorized'));
+    return;
+  }
+  resetSessionCheck();
   clearSession();
   clearDrafts();
   draftStore.clear();
@@ -1313,7 +1432,9 @@ function applyList(data) {
 // エラー表示で画面をちらつかせず、失敗したら前回の一覧を残す
 // (認証切れだけは従来どおりサインイン画面へ倒す)。
 async function loadList({ background = false } = {}) {
-  if (!session.value) return false;
+  const candidate = session.value;
+  if (!candidate) return false;
+  const epoch = sessionCheckEpoch;
   // 一度でも一覧を取得できたら、以降の取得 (一覧への遷移・タブ切替・
   // 戻る) は背景更新と同じ扱いにする。読み込み表示は本当の初回だけで、
   // 既存の一覧は表示したまま中身を差し替え、失敗しても前回の一覧を残す。
@@ -1323,12 +1444,18 @@ async function loadList({ background = false } = {}) {
     listError.value = '';
   }
   try {
-    const data = await listRequests(session.value.token);
+    const data = await listRequests(candidate.token);
+    if (session.value !== candidate || sessionCheckEpoch !== epoch) return false;
+    if (data?.ok !== true || !Array.isArray(data.requests)) throw new Error('api_error');
     applyList(data);
+    confirmSession(candidate, epoch);
     listLoadedOnce.value = true;
     return true;
   } catch (e) {
-    if (!handleAuthFailure(e) && !background) listError.value = '会話一覧を取得できませんでした。';
+    if (session.value !== candidate || sessionCheckEpoch !== epoch || handleAuthFailure(e, candidate)) return false;
+    sessionCheck.value = 'failed';
+    sessionConfirmedAt.value = null;
+    if (!background) listError.value = '会話一覧を取得できませんでした。';
     return false;
   } finally {
     if (!background) listLoading.value = false;
@@ -1627,7 +1754,7 @@ function restoreDrafts() {
 // 退避する。送信が完了した文は入力欄が空になっているため、
 // 退避側も空で上書きされ (キーが消え) 残らない。
 function onBeforeUnload() {
-  stashDrafts();
+  if (session.value) stashDrafts();
 }
 
 // しばらく裏に回って戻ってきたら、その場で背景更新する (reader と
@@ -1638,12 +1765,13 @@ function onVisibilityChange() {
     return;
   }
   maybeCheckForNewVersion();
-  if (session.value && view.value !== 'translate' && listHiddenAt && Date.now() - listHiddenAt > 5000) {
-    listHiddenAt = 0;
-    refreshListInBackground();
+  nowMs.value = Date.now();
+  if (session.value && listHiddenAt && nowMs.value - listHiddenAt > 5000) {
+    retrySessionCheck();
+  } else if (session.value) {
+    void flushOutbox();
   }
-  // 裏にいる間に止まった再送があれば、戻ってきた時点で進める。
-  if (session.value) void flushOutbox();
+  listHiddenAt = 0;
 }
 
 function openNew() {
@@ -1917,20 +2045,21 @@ async function onPopState() {
 // (直接 Groq 経路の登録後)。通常のマージでは、手元だけにある
 // 楽観表示のタイムスタンプ違いが二重表示になるため用意した。
 async function refreshThread({ replace = false, fast = false } = {}) {
-  if (!session.value || !currentId.value) return { ok: false, notFound: false };
+  const candidate = session.value;
+  if (!candidate || !currentId.value) return { ok: false, notFound: false };
   // 取得の対象と世代を控える。応答が返るまでの間に別画面・別会話
   // へ移っていたら、その応答は今の画面のものではないので、状態へ
   // 書き込まずに捨てる (前の会話の内容が遷移先に出るのを防ぐ)。
   const targetId = currentId.value;
   const seq = threadLoadSeq;
-  const stale = () => seq !== threadLoadSeq || currentId.value !== targetId;
+  const stale = () => session.value !== candidate || seq !== threadLoadSeq || currentId.value !== targetId;
   // 仮ID (local-…) はまだサーバーに無い会話。取りに行かず、手元の
   // 表示のままにする (送信が完了すれば completeOutboxJob が本物の
   // ID へ付け替え、そのあと通常どおり取り直す)。
   if (isTempId(targetId)) return { ok: true, notFound: false };
   threadFetchesInFlight += 1;
   try {
-    const data = await result(session.value.token, targetId, fast ? { collect: false } : undefined);
+    const data = await result(candidate.token, targetId, fast ? { collect: false } : undefined);
     if (stale()) return { ok: false, notFound: false };
     currentStatus.value = data.status;
     if (typeof data.engine === 'string') currentEngine.value = normalizeEngine(data.engine);
@@ -1965,7 +2094,7 @@ async function refreshThread({ replace = false, fast = false } = {}) {
     syncThreadPolling(data.status);
     return { ok: true, notFound: false };
   } catch (e) {
-    if (handleAuthFailure(e)) return { ok: false, notFound: false };
+    if (handleAuthFailure(e, candidate)) return { ok: false, notFound: false };
     // 対象が切り替わった後の失敗は、今の画面のエラー欄に出さない。
     if (stale()) return { ok: false, notFound: false };
     // 既に表示中の内容がある背景更新の失敗は、前回の内容を残して
@@ -2102,12 +2231,14 @@ function buildHistoryEntry(item, data) {
 // 翻訳依頼として読み取れるものだけを行にする (通常の会話は
 // 履歴に混ざらない)。対応後は kind=translate の分だけが返る。
 async function loadTranslateHistory() {
-  if (!session.value) return;
+  const candidate = session.value;
+  if (!candidate) return;
   if (translateHistoryInFlight) return translateHistoryInFlight;
   translateHistoryLoading.value = true;
   const run = (async () => {
     try {
-      const data = await listRequests(session.value.token, { kind: 'translate', timeoutMs: TRANSLATE_API_TIMEOUT_MS });
+      const data = await listRequests(candidate.token, { kind: 'translate', timeoutMs: TRANSLATE_API_TIMEOUT_MS });
+      if (session.value !== candidate) return;
       const server = normalizeRequests(data.requests);
       let visible = server;
       if (deletedHistoryIds.value.size > 0) {
@@ -2134,15 +2265,16 @@ async function loadTranslateHistory() {
           // 返信済みの行は保存済み内容だけで足りるので Slack 収集を
           // 省く速い読み出しにする。未返信の行だけ収集つきで読み、
           // 届いたばかりの訳文を履歴にも反映する。
-          detail = await result(session.value.token, item.id, {
+          detail = await result(candidate.token, item.id, {
             collect: item.status === 'replied' ? false : undefined,
             timeoutMs: TRANSLATE_API_TIMEOUT_MS,
           });
         } catch (e) {
-          if (handleAuthFailure(e)) return null;
+          if (handleAuthFailure(e, candidate)) return null;
         }
         return buildHistoryEntry(item, detail);
       }));
+      if (session.value !== candidate) return;
       // 空・部分的な応答で既存の履歴を消さない。新しい行を優先して
       // 既知の行と統合し、削除済み (墓標) だけを除く。
       const byId = new Map(
@@ -2156,7 +2288,7 @@ async function loadTranslateHistory() {
         .slice(0, TRANSLATE_HISTORY_LIMIT);
       translateHistoryLoadedOnce.value = true;
     } catch (e) {
-      handleAuthFailure(e);
+      handleAuthFailure(e, candidate);
     } finally {
       translateHistoryLoading.value = false;
       translateHistoryInFlight = null;
@@ -2302,11 +2434,8 @@ async function tryDirectTranslate(prompt) {
 async function runTranslate() {
   const text = translateInput.value.trim();
   if (!text || translateStatus.value === 'pending') return;
-  if (!canSend.value) {
-    translateStatus.value = 'error';
-    bootError.value = 'ログインの有効期限が切れています。もう一度ログインしてください。';
-    return;
-  }
+  nowMs.value = Date.now();
+  if (!canSend.value) return;
   stopTranslatePolling();
   translateRunEngine = translateEngine.value;
   translateResultErrors = 0;
@@ -2386,56 +2515,43 @@ function appendLocalExchange(text, answerText, round, id = currentId.value) {
   ]);
 }
 
-// 会話の Groq 直接経路: ブラウザから Groq を直接呼び、回答を
-// 即時に表示する。文脈として、手元にある過去のやり取りを
-// Groq の messages に含める。履歴への登録 (register) は裏で
-// 行い、新規会話では返ってきた ID でその会話の URL へ進む。
-// 登録できたらサーバー側の内容で表示を揃え直す。鍵が取れない・
-// 直接呼び出しが失敗したら false を返し、呼び出し側が従来の
-// ask / answer フローへフォールバックする。
-async function tryDirectChat(text) {
+// Groq から回答を取得しても、ai-gas の履歴への登録が確認できて
+// 初めて会話に表示する。直接呼び出し自体が失敗した場合だけ ask / answer へ。
+async function tryDirectChat(text, candidate, seq) {
   const client = groqDirectClient();
   if (!client) return false;
-  const isNew = !currentId.value;
+  const id = currentId.value;
+  const model = groqModel.value;
+  const round = nextRound();
   let answerText;
   try {
     answerText = await client.chat({
-      model: groqModel.value,
-      messages: isNew ? [{ role: 'user', content: text }] : groqContextMessages(text),
+      model,
+      messages: id ? groqContextMessages(text) : [{ role: 'user', content: text }],
     });
-  } catch {
+  } catch (e) {
+    if (e?.message === 'unauthorized' || session.value !== candidate || seq !== threadLoadSeq) throw e;
     return false;
   }
   if (typeof answerText !== 'string' || !answerText) return false;
+  nowMs.value = Date.now();
+  if (!canSend.value || session.value !== candidate || seq !== threadLoadSeq) throw new Error('session_changed');
+  const entry = { model, prompt: text, answer: answerText, ...(id ? { id } : {}) };
+  const data = await client.register(entry);
+  if (data?.ok !== true || typeof data.id !== 'string' || !data.id) throw new Error('api_error');
+  if (session.value !== candidate || seq !== threadLoadSeq) return true;
   dropOptimisticOut();
-  appendLocalExchange(text, answerText, nextRound());
+  if (!id) {
+    currentId.value = data.id;
+    currentEngine.value = 'groq';
+    saveEnginePref(newEngine.value);
+    syncUrl(true);
+  }
+  appendLocalExchange(text, answerText, data.round || round, data.id);
   currentStatus.value = 'replied';
-  if (isNew) saveEnginePref(newEngine.value);
-  saveGroqModelPref(groqModel.value);
-  const entry = { model: groqModel.value, prompt: text, answer: answerText };
-  if (!isNew) entry.id = currentId.value;
-  let reg = null;
-  try {
-    reg = client.register(entry);
-  } catch {
-    reg = null;
-  }
-  if (reg && typeof reg.then === 'function') {
-    reg
-      .then((data) => {
-        if (isNew && data && data.id) {
-          currentId.value = data.id;
-          currentEngine.value = 'groq';
-          syncUrl(true);
-        }
-        if (currentId.value) {
-          noteSentInList(currentId.value, 'groq', text, nextRound() - 1, 'replied');
-          return refreshThread({ replace: true });
-        }
-        return null;
-      })
-      .catch(() => {});
-  }
+  saveGroqModelPref(model);
+  noteSentInList(data.id, 'groq', text, data.round || round, 'replied');
+  void refreshThread({ replace: true });
   return true;
 }
 
@@ -2475,17 +2591,21 @@ function noteSentInList(id, engine, text, round, status) {
 async function send() {
   const text = draft.value.trim();
   if (!text || sending.value || attachmentsUploading.value) return;
-  if (!canSend.value) {
-    // 未ログイン・期限切れでは楽観表示も仮IDの会話も作らず、
-    // 送れない理由をその場に出す (文は入力欄に残る)。
-    threadError.value = 'ログインの有効期限が切れています。もう一度ログインしてから送信してください。';
-    return;
-  }
+  nowMs.value = Date.now();
+  if (!canSend.value) return;
   if (text.length > draftLimit.value) {
     threadError.value = `${draftLimit.value.toLocaleString('ja-JP')}字を超えています。分けて送ってください。`;
     return;
   }
+  const candidate = session.value;
   const sendKey = currentDraftKey();
+  const sendSeq = threadLoadSeq;
+  if (!outboxLoaded) {
+    await ensureOutboxLoaded();
+    nowMs.value = Date.now();
+    if (!canSend.value || sending.value || session.value !== candidate || sendSeq !== threadLoadSeq
+      || currentDraftKey() !== sendKey || draft.value.trim() !== text) return;
+  }
   const outAtts = canAttach.value
     ? attachments.value
       .filter((a) => a.fileId && !a.error)
@@ -2517,7 +2637,7 @@ async function send() {
     // 使えないので、キュー行きにする。
     if (engine === 'groq' && !isTemp) {
       showOptimisticOut(text, outAtts);
-      if (await tryDirectChat(text)) {
+      if (await tryDirectChat(text, candidate, sendSeq)) {
         clearDraftFor(sendKey);
         // Groq 直接経路は回答まで届いた時点で送信成功とみなせるので、
         // 「最新へ」と同じ位置へ移す。
@@ -2563,6 +2683,15 @@ async function send() {
     outboxEntries.value = enqueueOutbox(outboxEntries.value, job);
     persistOutbox();
     void flushOutbox();
+  } catch (e) {
+    // Groq の回答が得られても、登録の応答が無ければ送信成功にしない。
+    // 受理されたか不明な登録を別経路で再送すると重複するため、自動では送らない。
+    if (sendSeq === threadLoadSeq) dropOptimisticOut();
+    draftStore.set(sendKey, text);
+    if (currentDraftKey() === sendKey) draft.value = text;
+    if (!handleAuthFailure(e, candidate) && session.value === candidate && sendSeq === threadLoadSeq) {
+      threadError.value = 'サーバーへの保存を確認できませんでした。再送する前に会話を更新して確認してください。';
+    }
   } finally {
     sending.value = false;
   }
@@ -2889,6 +3018,8 @@ onBeforeUnmount(() => {
   document.title = baseDocTitle;
   if (nowTimer) clearInterval(nowTimer);
   nowTimer = null;
+  if (outboxWakeTimer) clearTimeout(outboxWakeTimer);
+  outboxWakeTimer = null;
   document.removeEventListener('scroll', updateAtLatest, { capture: true });
   if (window.visualViewport) window.visualViewport.removeEventListener('resize', syncViewportHeight);
   document.documentElement.classList.remove('fixed-shell');
@@ -3034,11 +3165,16 @@ onBeforeUnmount(() => {
           <template v-else>{{ translateOutput }}</template>
         </div>
       </div>
+      <p v-if="sessionExpired" class="error" role="alert">ログインの有効期限が切れています。もう一度ログインしてください。入力した文は残ります。</p>
+      <div v-else-if="sendCheckText" class="meta">
+        <span role="status">{{ sendCheckText }}</span>
+        <button v-if="sessionCheck !== 'checking' && !shareExchanging" class="ghost-btn session-check-retry" type="button" @click="retrySessionCheck">ログイン状態を確認</button>
+      </div>
       <div class="translate-actions">
         <button
           class="primary-btn"
           type="button"
-          :disabled="translateStatus === 'pending' || !translateInput.trim()"
+          :disabled="!canSend || translateStatus === 'pending' || !translateInput.trim()"
           @click="runTranslate"
         >{{ translateStatus === 'pending' ? '翻訳中…' : '翻訳する' }}</button>
       </div>
@@ -3229,7 +3365,7 @@ onBeforeUnmount(() => {
       <p v-if="threadError" class="error">{{ threadError }}</p>
       <div v-if="currentFailedSend" class="send-failed" role="alert">
         <p class="send-failed-text"><strong>送信できませんでした。</strong>{{ currentFailedSend.reason }}<template v-if="!currentFailedSend.tooLong"> 入力欄には文を残してあります。</template></p>
-        <button v-if="!currentFailedSend.tooLong" class="primary-btn send-retry" type="button" :disabled="sending || threadLoading" @click="resendFailed">再送</button>
+        <button v-if="!currentFailedSend.tooLong" class="primary-btn send-retry" type="button" :disabled="!canSend || sending || threadLoading" @click="resendFailed">再送</button>
       </div>
       <div v-if="threadLoading" class="meta thread-loading" role="status" aria-busy="true">
         <p class="loading-line"><span class="spinner"></span>会話を読み込んでいます…</p>
@@ -3276,7 +3412,8 @@ onBeforeUnmount(() => {
         </div>
         </template>
       </div>
-      <p v-if="isPending && !threadLoading && !waitingStopped" class="pending-note"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>返信を待っています（目安1〜2分、最大10分）<button class="ghost-btn stop-wait" type="button" @click="stopWaiting">待つのをやめる</button></p>
+      <p v-if="awaitingDelivery && !threadLoading" class="pending-note" role="status">サーバーの受け付けをまだ確認できていません。</p>
+      <p v-else-if="isPending && !threadLoading && !waitingStopped" class="pending-note"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>返信を待っています（目安1〜2分、最大10分）<button class="ghost-btn stop-wait" type="button" @click="stopWaiting">待つのをやめる</button></p>
       <p v-else-if="isPending && !threadLoading" class="pending-note stopped">待つのをやめました。返信が届けば、ここに表示されます。<button class="ghost-btn stop-wait" type="button" @click="resumeWaiting">また待つ</button></p>
       <p v-if="currentStatus === 'timeout' && !threadLoading" class="error">返信がまだ届いていません。届き次第、ここに表示されます。</p>
       <div v-if="!currentId" class="engine-toggle" role="group" aria-label="相手のAIを選ぶ">
@@ -3331,6 +3468,10 @@ onBeforeUnmount(() => {
         </div>
         <p v-if="attachError" class="error attach-error" role="status">{{ attachError }}</p>
         <p v-if="sessionExpired" class="error" role="alert">ログインの有効期限が切れています。ログアウトして、もう一度ログインしてから送信してください。入力した文は残ります。</p>
+        <div v-else-if="sendCheckText" class="meta">
+          <span role="status">{{ sendCheckText }}</span>
+          <button v-if="sessionCheck !== 'checking' && !shareExchanging" class="ghost-btn session-check-retry" type="button" @click="retrySessionCheck">ログイン状態を確認</button>
+        </div>
         <textarea ref="composerTextareaEl" v-model="draft" rows="2" :placeholder="sessionExpired ? 'ログインの有効期限が切れています' : composerPlaceholder" :disabled="sending || threadLoading || sessionExpired" @input="resizeComposer" @keydown="onComposerKeydown" @paste="onComposerPaste"></textarea>
         <div class="composer-actions">
           <button
@@ -3339,7 +3480,7 @@ onBeforeUnmount(() => {
             class="ghost-btn attach-btn"
             aria-label="画像や動画を添付"
             title="画像や動画を添付 (4件まで・動画は1本100MBまで)"
-            :disabled="sending || threadLoading || sessionExpired || attachments.length >= ATTACH_MAX_COUNT"
+            :disabled="!canSend || sending || threadLoading || attachments.length >= ATTACH_MAX_COUNT"
             @click="onAttachButtonClick"
           ><svg class="attach-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg></button>
           <input
@@ -3357,7 +3498,7 @@ onBeforeUnmount(() => {
           </label>
           <span v-if="isWide" class="enter-hint">{{ enterSends ? 'Shift+Enterで改行' : 'Ctrl/⌘+Enterで送信' }}</span>
           <span v-if="draftLength > 0" class="draft-count" :class="{ over: draftTooLong }" role="status">{{ draftLength.toLocaleString('ja-JP') }} / {{ draftLimit.toLocaleString('ja-JP') }}<template v-if="draftTooLong">(超過。分けて送ってください)</template></span>
-          <button class="primary-btn" type="submit" :disabled="sending || threadLoading || sessionExpired || attachmentsUploading || !draft.trim() || draftTooLong">{{ sending ? '送信中…' : '送信' }}</button>
+          <button class="primary-btn" type="submit" :disabled="!canSend || sending || threadLoading || attachmentsUploading || !draft.trim() || draftTooLong">{{ sending ? '送信中…' : '送信' }}</button>
         </div>
       </form>
     </div>

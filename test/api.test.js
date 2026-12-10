@@ -23,6 +23,13 @@ describe('api wrapper', () => {
     ).rejects.toThrow('unauthorized');
   });
 
+  it('treats a definitive HTTP 401 as an auth rejection without retrying', async () => {
+    const fetcher = vi.fn(async () => ({ ok: false, status: 401 }));
+    await expect(postJson({ action: 'ask' }, { apiUrl: 'https://example.invalid/exec', fetcher }))
+      .rejects.toThrow('unauthorized');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+
   it('builds GET queries for result/list', async () => {
     const seen = [];
     await getJson({ action: 'list', sessionToken: 'tok' }, { apiUrl: 'https://example.invalid/exec', fetcher: okFetcher({ ok: true, requests: [] }, seen) });
