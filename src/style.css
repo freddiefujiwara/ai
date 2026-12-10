@@ -2329,14 +2329,32 @@ a:focus-visible {
 }
 
 @media (hover: hover) {
+  /* ホバー時だけ吹き出しの右上に浮かせる (普段は場所を取らない)。 */
+  .bubble {
+    position: relative;
+  }
+
   .bubble .bubble-actions {
+    position: absolute;
+    top: -14px;
+    right: 12px;
+    margin: 0;
+    padding: 3px;
+    gap: 4px;
+    flex-wrap: nowrap;
+    background: var(--surface);
+    border-radius: 999px;
+    box-shadow: var(--shadow-sm);
+    z-index: 2;
     opacity: 0;
+    pointer-events: none;
     transition: opacity 0.15s ease;
   }
 
   .bubble:hover .bubble-actions,
   .bubble:focus-within .bubble-actions {
     opacity: 1;
+    pointer-events: auto;
   }
 }
 
