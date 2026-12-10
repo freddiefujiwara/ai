@@ -1,7 +1,7 @@
 // 添付画像の前処理 (許可タイプ・サイズ・縮小の判定) のテスト。
 // canvas の実圧縮は jsdom では動かないので、小さい画像のそのまま
 // 返す経路と判定ロジックを確かめる。全てダミーデータ。
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   isAttachableImage, dataUrlToBase64, fitWithin, shrinkImage,
   ATTACH_ALLOWED_TYPES, ATTACH_MAX_COUNT, ATTACH_MAX_BYTES,
@@ -52,5 +52,46 @@ describe('attachImage', () => {
   it('rejects unsupported types before reading', async () => {
     const file = new File([new Uint8Array(8)], 'clip.mp4', { type: 'video/mp4' });
     await expect(shrinkImage(file)).rejects.toThrow('unsupported_type');
+  });
+});
+
+describe('shrinkImage rejection and fallback paths', () => {
+  function stubImage(mode) {
+    vi.stubGlobal('Image', class {
+      set src(_v) {
+        setTimeout(() => {
+          if (mode === 'error') this.onerror && this.onerror(new Error('x'));
+          else { this.naturalWidth = 0; this.naturalHeight = 0; this.onload && this.onload(); }
+        }, 0);
+      }
+    });
+  }
+  afterEach(() => vi.unstubAllGlobals());
+  it('rejects unsupported types', async () => {
+    await expect(shrinkImage(new File(['x'], 'a.svg', { type: 'image/svg+xml' }))).rejects.toThrow('unsupported_type');
+  });
+  it('rejects a GIF over the size cap', async () => {
+    const f = new File(['x'], 'a.gif', { type: 'image/gif' });
+    Object.defineProperty(f, 'size', { value: ATTACH_MAX_BYTES + 1 });
+    await expect(shrinkImage(f)).rejects.toThrow('too_large');
+  });
+  it('returns a big GIF under the cap untouched', async () => {
+    const f = new File(['GIF'], 'a.gif', { type: 'image/gif' });
+    Object.defineProperty(f, 'size', { value: 5 * 1024 * 1024 });
+    const out = await shrinkImage(f);
+    expect(out.contentType).toBe('image/gif');
+  });
+  it('falls back to the original when canvas shrinking fails (jsdom cannot decode)', async () => {
+    stubImage('error');
+    const f = new File(['PNGDATA'], 'big.png', { type: 'image/png' });
+    Object.defineProperty(f, 'size', { value: 3 * 1024 * 1024 });
+    const out = await shrinkImage(f);
+    expect(out.contentType).toBe('image/png');
+  });
+  it('rejects an oversize non-GIF when it cannot be shrunk', async () => {
+    stubImage('zero');
+    const f = new File(['PNGDATA'], 'huge.png', { type: 'image/png' });
+    Object.defineProperty(f, 'size', { value: ATTACH_MAX_BYTES + 1 });
+    await expect(shrinkImage(f)).rejects.toThrow('too_large');
   });
 });
