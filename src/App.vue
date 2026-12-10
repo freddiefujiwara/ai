@@ -11,6 +11,7 @@ import {
   isTempId, newTempId, enqueueOutbox, updateOutboxEntry, removeOutboxEntry,
   dueOutboxEntries, nextOutboxWakeMs, outboxBackoffMs, OUTBOX_MAX_ATTEMPTS,
   loadOutbox, saveOutbox, closeLocalDb,
+  loadLocalThread, saveLocalThread, deleteLocalThread, clearLocalThreads,
 } from './lib/localDb.js';
 import { waitStatus } from './lib/waitStatus.js';
 import { normalizeRequests, mergeMessages, threadTitle, statusLabel, shouldPoll, formatDateTime, displayTitle, normalizeEngine, engineLabel } from './lib/chat.js';
@@ -458,6 +459,9 @@ function cacheThread(id, entry) {
   threadCache.delete(id);
   threadCache.set(id, entry);
   while (threadCache.size > THREAD_CACHE_MAX) threadCache.delete(threadCache.keys().next().value);
+  // IndexedDB にもベストエフォートで残す。リロードでメモリの
+  // キャッシュが消えても、前回の内容を即表示できるようにする。
+  saveLocalThread(id, entry).catch(() => {});
 }
 const threadRefreshing = ref(false);
 let threadRefreshInFlight = null;
@@ -809,6 +813,7 @@ function completeOutboxJob(job, data) {
     const cached = threadCache.get(job.tempId);
     if (cached) {
       threadCache.delete(job.tempId);
+      deleteLocalThread(job.tempId).catch(() => {});
       cacheThread(realId, { ...cached, status: data.status || cached.status, engine });
     }
     requests.value = requests.value.map((r) => (r.id === job.tempId
@@ -1064,6 +1069,7 @@ async function handleShareLogin(shareToken) {
       requests.value = [];
       listLoadedOnce.value = false;
       threadCache.clear();
+      clearLocalThreads().catch(() => {});
       resetGroqClient();
       stopPolling();
       stopTranslatePolling();
@@ -1168,6 +1174,7 @@ function handleAuthFailure(e) {
     requests.value = [];
     listLoadedOnce.value = false;
     threadCache.clear();
+    clearLocalThreads().catch(() => {});
     resetGroqClient();
     clearIssuedShareLink();
     view.value = 'translate';
@@ -1190,6 +1197,7 @@ function signOut() {
   requests.value = [];
   listLoadedOnce.value = false;
   threadCache.clear();
+  clearLocalThreads().catch(() => {});
   resetGroqClient();
   view.value = 'translate';
   currentId.value = null;
@@ -1621,7 +1629,23 @@ async function openThread(id, { push = true } = {}) {
   currentEngine.value = normalizeEngine(entry?.engine);
   // 前回の内容があればそれを表示したまま背景で取り直す。読み込み表示は
   // その会話を初めて開くときだけ。
-  const cached = threadCache.get(id);
+  let cached = threadCache.get(id);
+  if (!cached) {
+    // メモリに無ければ IndexedDB の保存分を試す。リロード直後でも
+    // 前回の内容を読み込み表示なしで即表示する。
+    try {
+      cached = await loadLocalThread(id);
+    } catch {
+      cached = null;
+    }
+    // 待っている間に別画面・別会話へ移っていたら、その画面の処理に任せる。
+    if (seq !== threadLoadSeq) return;
+    if (cached && cached.messages.length) {
+      cacheThread(id, cached); // メモリにも載せる (以降はこちらが先に効く)
+    } else {
+      cached = null;
+    }
+  }
   messages.value = cached ? cached.messages : [];
   if (cached) {
     currentStatus.value = cached.status;
@@ -1767,7 +1791,10 @@ async function refreshThread({ replace = false, fast = false } = {}) {
     // 既に表示中の内容がある背景更新の失敗は、前回の内容を残して
     // 静かに次回へ回す (エラー表示で画面を揺らさない)。
     const notFound = !!(e && e.message === 'request not found');
-    if (notFound) threadCache.delete(targetId);
+    if (notFound) {
+      threadCache.delete(targetId);
+      deleteLocalThread(targetId).catch(() => {});
+    }
     if (notFound || messages.value.length === 0) threadError.value = '会話を取得できませんでした。';
     return { ok: false, notFound };
   } finally {
@@ -2363,6 +2390,7 @@ function applyDeletedLocally(id) {
   deletedHistoryIds.value = new Set([...deletedHistoryIds.value, id]);
   requests.value = requests.value.filter((r) => r.id !== id);
   threadCache.delete(id);
+  deleteLocalThread(id).catch(() => {});
   translateHistory.value = translateHistory.value.filter((h) => h.id !== id);
   translateAllIds.value = translateAllIds.value.filter((x) => x !== id);
   if (seenMap.value && seenMap.value[id]) {
