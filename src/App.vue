@@ -2068,9 +2068,18 @@ async function refreshThread({ replace = false, fast = false } = {}) {
       ? mergeMessages([], data.messages)
       : mergeMessages(messages.value, data.messages);
     // 開いている会話の返信は見た扱いにする (詳細側のポーリングで
-    // 届いた返信も、一覧へ戻ったときに未読にならないように)。
+    // 届いた返信も、一覧へ戻ったときに未読にならないように)。見た
+    // 最新の返信の msg_id も記録し、同じラウンドに後から届いた返信を
+    // 未読にできるようにする (msg_id を返さない旧バックエンドでは
+    // 従来どおりラウンドだけの記録になる)。
     if (data.status === 'replied') {
-      seenMap.value = markSeen(seenMap.value || {}, currentId.value, data.round);
+      const lastIn = [...(Array.isArray(data.messages) ? data.messages : [])]
+        .reverse()
+        .find((m) => m && m.direction === 'in' && m.msg_id);
+      seenMap.value = markSeen(
+        seenMap.value || {}, currentId.value, data.round,
+        lastIn ? String(lastIn.msg_id) : undefined,
+      );
       saveSeen(seenMap.value);
     }
     // サーバーにも既読を伝える (RSS は未読の Instinct の返信だけ出す)。

@@ -27,6 +27,17 @@ describe('normalizeRequests', () => {
   it('returns [] for non-arrays', () => {
     expect(normalizeRequests(null)).toEqual([]);
   });
+
+  it('keeps last_reply_id when the server sends one', () => {
+    const out = normalizeRequests([
+      { id: 'a', status: 'replied', last_reply_id: '100.000001' },
+      { id: 'b', status: 'replied' },
+      { id: 'c', status: 'replied', last_reply_id: 123 },
+    ]);
+    expect(out[0].last_reply_id).toBe('100.000001');
+    expect(out[1].last_reply_id).toBe('');
+    expect(out[2].last_reply_id).toBe('');
+  });
   it('carries the engine, defaulting anything unknown to Muse', () => {
     const out = normalizeRequests([
       { id: 'a', engine: 'groq' },

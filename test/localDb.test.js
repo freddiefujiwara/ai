@@ -201,7 +201,7 @@ describe('saneListSnapshot', () => {
     expect(list[0]).toEqual({
       id: 'c1', engine: 'Muse', status: 'replied', round: 1,
       created_at: '2026-11-25T01:00:00.000Z', last_activity_at: '2026-11-25T01:00:05.000Z',
-      title: '', preview: '最初の質問',
+      title: '', preview: '最初の質問', last_reply_id: '',
     });
   });
 
