@@ -6,6 +6,7 @@ import {
   isTempId, newTempId, outboxBackoffMs, saneOutboxEntry,
   enqueueOutbox, updateOutboxEntry, removeOutboxEntry,
   dueOutboxEntries, nextOutboxWakeMs, OUTBOX_MAX_ATTEMPTS,
+  saneThreadRecord, planThreadPrune, LOCAL_THREADS_MAX,
 } from '../src/lib/localDb.js';
 
 const askJob = (over = {}) => ({
@@ -112,5 +113,75 @@ describe('nextOutboxWakeMs', () => {
     expect(nextOutboxWakeMs([answerJob({ attempts: OUTBOX_MAX_ATTEMPTS })], 1000)).toBeNull();
     expect(nextOutboxWakeMs([answerJob({ nextAt: 5000 })], 1000)).toBe(4000);
     expect(nextOutboxWakeMs([answerJob({ nextAt: 500 })], 1000)).toBe(0);
+  });
+});
+
+const threadRecord = (over = {}) => ({
+  id: 'c1',
+  messages: [
+    { round: 1, direction: 'out', text: '質問', at: '2026-11-25T01:00:00.000Z' },
+    { round: 1, direction: 'in', text: '回答', at: '2026-11-25T01:00:05.000Z' },
+  ],
+  status: 'replied', title: 'タイトル', engine: 'Muse', savedAt: 1000,
+  ...over,
+});
+
+describe('saneThreadRecord', () => {
+  it('正常なレコードをそろえる', () => {
+    const r = saneThreadRecord(threadRecord());
+    expect(r).toMatchObject({ id: 'c1', status: 'replied', title: 'タイトル', engine: 'Muse', savedAt: 1000 });
+    expect(r.messages).toHaveLength(2);
+  });
+
+  it('id が無いもの・オブジェクトでないものは null', () => {
+    expect(saneThreadRecord(null)).toBeNull();
+    expect(saneThreadRecord('c1')).toBeNull();
+    expect(saneThreadRecord(threadRecord({ id: '' }))).toBeNull();
+    expect(saneThreadRecord(threadRecord({ id: 1 }))).toBeNull();
+  });
+
+  it('欠けた項目は既定値に、本文の無いメッセージは落とす', () => {
+    const r = saneThreadRecord({ id: 'c1', messages: [{ direction: 'out' }, { text: '本文', at: 'x' }] });
+    expect(r.messages).toHaveLength(1);
+    expect(r.status).toBe('');
+    expect(r.title).toBe('');
+    expect(r.engine).toBe('');
+    expect(r.savedAt).toBe(0);
+  });
+
+  it('メッセージは画面と同じ規則で重複をまとめて並べる', () => {
+    const msg = { round: 1, direction: 'out', text: '同じ文', at: '2026-11-25T01:00:00.000Z' };
+    const r = saneThreadRecord(threadRecord({ messages: [msg, { ...msg }] }));
+    expect(r.messages).toHaveLength(1);
+  });
+});
+
+describe('planThreadPrune', () => {
+  it('件数が収まっていれば捨てない', () => {
+    expect(planThreadPrune([threadRecord(), threadRecord({ id: 'c2' })], 50)).toEqual([]);
+    expect(planThreadPrune([], 50)).toEqual([]);
+  });
+
+  it('保存が新しい順に max 件を残し、古い id を返す', () => {
+    const records = [
+      threadRecord({ id: 'oldest', savedAt: 100 }),
+      threadRecord({ id: 'newest', savedAt: 300 }),
+      threadRecord({ id: 'middle', savedAt: 200 }),
+    ];
+    expect(planThreadPrune(records, 2)).toEqual(['oldest']);
+  });
+
+  it('savedAt の無いものは最も古い扱い', () => {
+    const records = [
+      threadRecord({ id: 'noSavedAt', savedAt: 0 }),
+      threadRecord({ id: 'c2', savedAt: 100 }),
+    ];
+    expect(planThreadPrune(records, 1)).toEqual(['noSavedAt']);
+  });
+
+  it('上限の既定値は LOCAL_THREADS_MAX', () => {
+    const records = Array.from({ length: LOCAL_THREADS_MAX + 1 }, (_, i) =>
+      threadRecord({ id: `c${i}`, savedAt: i }));
+    expect(planThreadPrune(records)).toEqual(['c0']);
   });
 });

@@ -5,6 +5,7 @@
 // ストアはスレッド表示・一覧の永続化 (後続のPR) で使う。
 // DB 名はセッションキー (ai:session:v1 / :staging) と同じ環境分け。
 import { isStagingBuild } from '../staging-banner.js';
+import { mergeMessages } from './chat.js';
 
 export function localDbName(env) {
   return isStagingBuild(env) ? 'ai:db:v1:staging' : 'ai:db:v1';
@@ -186,4 +187,88 @@ export async function loadOutbox(env) {
 
 export async function saveOutbox(entries, env) {
   await setLocalMeta(OUTBOX_KEY, Array.isArray(entries) ? entries : [], env);
+}
+
+// ---- スレッド表示の永続化 (threads ストア) ----
+// 会話ごとの表示内容 (メッセージ・状態・タイトル・エンジン) を
+// 端末に残し、リロード後も前回の内容を即表示してから裏で
+// サーバーと揃え直す (stale-while-revalidate)。画面側の正は
+// メモリの threadCache で、こちらはその永続化版。IndexedDB が
+// 使えない環境では呼び出し側が失敗を握りつぶし、従来どおり
+// メモリだけで動く。
+
+// 保持する会話数の上限。メッセージ本文は大きくなりうるので、
+// 保存が新しい順にこの件数だけ残して古いものは捨てる。
+export const LOCAL_THREADS_MAX = 50;
+
+// レコードの形をそろえる。不正なものは null (保存データの破損や
+// 古い版の項目をそのまま画面へ流さないため)。メッセージの整形は
+// 画面と同じ mergeMessages を通し、欠けた項目の除去・重複の
+// 圧縮・並び替えが保存時点で済んだ形にする。
+export function saneThreadRecord(record) {
+  if (!record || typeof record !== 'object') return null;
+  if (typeof record.id !== 'string' || !record.id) return null;
+  const messages = mergeMessages([], Array.isArray(record.messages) ? record.messages : []);
+  return {
+    id: record.id,
+    messages,
+    status: typeof record.status === 'string' ? record.status : '',
+    title: typeof record.title === 'string' ? record.title : '',
+    engine: typeof record.engine === 'string' ? record.engine : '',
+    savedAt: Number(record.savedAt) || 0,
+  };
+}
+
+// 直近 max 件だけ残す世代管理。保存が新しい順に max 件を残し、
+// 捨てる分の id を返す (件数が収まっていれば空)。
+export function planThreadPrune(records, max = LOCAL_THREADS_MAX) {
+  const list = (Array.isArray(records) ? records : [])
+    .filter((r) => r && typeof r.id === 'string' && r.id);
+  if (list.length <= max) return [];
+  return list
+    .slice()
+    .sort((a, b) => (Number(b.savedAt) || 0) - (Number(a.savedAt) || 0))
+    .slice(max)
+    .map((r) => r.id);
+}
+
+// 1件読む。無ければ null、壊れていても null (画面側は未取得と
+// 同じ扱いになり、通常の取得へ進む)。
+export async function loadLocalThread(id, env) {
+  if (typeof id !== 'string' || !id) return null;
+  const db = await openLocalDb(env);
+  const record = await requestToPromise(
+    db.transaction('threads', 'readonly').objectStore('threads').get(id)
+  );
+  return saneThreadRecord(record);
+}
+
+// 1件保存し、はみ出た古い分を同じトランザクションで捨てる。
+export async function saveLocalThread(id, entry, env) {
+  const record = saneThreadRecord({ ...(entry || {}), id, savedAt: Date.now() });
+  if (!record) return;
+  const db = await openLocalDb(env);
+  const tx = db.transaction('threads', 'readwrite');
+  const store = tx.objectStore('threads');
+  store.put(record);
+  const all = await requestToPromise(store.getAll());
+  for (const dropId of planThreadPrune(all, LOCAL_THREADS_MAX)) store.delete(dropId);
+  await txDone(tx);
+}
+
+export async function deleteLocalThread(id, env) {
+  if (typeof id !== 'string' || !id) return;
+  const db = await openLocalDb(env);
+  const tx = db.transaction('threads', 'readwrite');
+  tx.objectStore('threads').delete(id);
+  await txDone(tx);
+}
+
+// セッション破棄時に端末の会話内容をまとめて消す (別の利用者が
+// 同じ端末で開いたときに前の内容が見えないようにする)。
+export async function clearLocalThreads(env) {
+  const db = await openLocalDb(env);
+  const tx = db.transaction('threads', 'readwrite');
+  tx.objectStore('threads').clear();
+  await txDone(tx);
 }
