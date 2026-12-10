@@ -8,6 +8,7 @@ export function sendErrorReason(err) {
     return 'ネットワークに接続できませんでした。';
   }
   if (/too long/i.test(msg)) return '文が長すぎました。分けて送ってください。';
+  if (msg === 'unauthorized') return 'ログインの有効期限が切れていました。もう一度ログインしてから再送してください。';
   if (/^HTTP 5\d\d$/.test(msg)) return 'サーバーが一時的に応答しませんでした。';
   if (/^HTTP 4\d\d$/.test(msg)) return `サーバーに受け付けられませんでした (${msg})。`;
   if (/api_not_configured/.test(msg)) return 'このページはAPIにつながっていません。';
