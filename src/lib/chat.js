@@ -48,6 +48,9 @@ export function normalizeRequests(requests) {
       last_activity_at: r.last_activity_at || '',
       title: typeof r.title === 'string' ? r.title : '',
       preview: typeof r.preview === 'string' ? r.preview : '',
+      // 最新の返信の msg_id (新しいバックエンドだけが返す)。未読の
+      // 判定をラウンドではなく返信1通ごとにするために使う。
+      last_reply_id: typeof r.last_reply_id === 'string' ? r.last_reply_id : '',
     });
   }
   return out;
