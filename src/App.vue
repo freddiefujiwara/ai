@@ -792,7 +792,14 @@ async function processOutboxJob(job) {
     completeOutboxJob(job, data);
     return 'continue';
   } catch (e) {
-    if (handleAuthFailure(e)) return 'stop';
+    if (e && e.message === 'unauthorized') {
+      // 認証拒否は再送しても通らない。楽観表示を巻き戻し、文を
+      // 下書きへ戻して送信失敗として残してから、サインイン画面へ
+      // 倒す (送れたように見えたまま届かない状態を作らない)。
+      failOutboxJob(job, e, false);
+      handleAuthFailure(e);
+      return 'stop';
+    }
     const attempts = (Number(job.attempts) || 0) + 1;
     const tooLong = /too long/i.test(String((e && e.message) || ''));
     if (tooLong || attempts >= OUTBOX_MAX_ATTEMPTS) {
@@ -919,6 +926,16 @@ function removeLocalEcho(id, msg) {
 // 更新する。失敗は、この画面で送信に失敗した会話 (会話ID or 新規) の印。
 const nowMs = ref(Date.now());
 let nowTimer = null;
+// セッションの期限が切れているか。ページを開いたまま期限を過ぎると
+// session は残ったまま入力欄が出続け、送ってもサーバーに拒否されて
+// 仮ID (local-…) の会話だけが手元に残る事故があった。期限切れが
+// 分かっている間は送信できないことを画面に出し、入力欄を止める。
+const sessionExpired = computed(() => {
+  if (!session.value || !session.value.expiresAt) return false;
+  const exp = Date.parse(session.value.expiresAt);
+  return !Number.isNaN(exp) && exp <= nowMs.value;
+});
+const canSend = computed(() => !!session.value && !sessionExpired.value);
 function waitChip(r) {
   return waitStatus({
     status: r.status,
@@ -2216,7 +2233,12 @@ async function tryDirectTranslate(prompt) {
 
 async function runTranslate() {
   const text = translateInput.value.trim();
-  if (!text || translateStatus.value === 'pending' || !session.value) return;
+  if (!text || translateStatus.value === 'pending') return;
+  if (!canSend.value) {
+    translateStatus.value = 'error';
+    bootError.value = 'ログインの有効期限が切れています。もう一度ログインしてください。';
+    return;
+  }
   stopTranslatePolling();
   translateRunEngine = translateEngine.value;
   translateResultErrors = 0;
@@ -2384,7 +2406,13 @@ function noteSentInList(id, engine, text, round, status) {
 
 async function send() {
   const text = draft.value.trim();
-  if (!text || sending.value || !session.value || attachmentsUploading.value) return;
+  if (!text || sending.value || attachmentsUploading.value) return;
+  if (!canSend.value) {
+    // 未ログイン・期限切れでは楽観表示も仮IDの会話も作らず、
+    // 送れない理由をその場に出す (文は入力欄に残る)。
+    threadError.value = 'ログインの有効期限が切れています。もう一度ログインしてから送信してください。';
+    return;
+  }
   if (text.length > draftLimit.value) {
     threadError.value = `${draftLimit.value.toLocaleString('ja-JP')}字を超えています。分けて送ってください。`;
     return;
@@ -3219,7 +3247,8 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <p v-if="attachError" class="error attach-error" role="status">{{ attachError }}</p>
-        <textarea ref="composerTextareaEl" v-model="draft" rows="2" :placeholder="composerPlaceholder" :disabled="sending || threadLoading" @input="resizeComposer" @keydown="onComposerKeydown" @paste="onComposerPaste"></textarea>
+        <p v-if="sessionExpired" class="error" role="alert">ログインの有効期限が切れています。ログアウトして、もう一度ログインしてから送信してください。入力した文は残ります。</p>
+        <textarea ref="composerTextareaEl" v-model="draft" rows="2" :placeholder="sessionExpired ? 'ログインの有効期限が切れています' : composerPlaceholder" :disabled="sending || threadLoading || sessionExpired" @input="resizeComposer" @keydown="onComposerKeydown" @paste="onComposerPaste"></textarea>
         <div class="composer-actions">
           <button
             v-if="canAttach"
@@ -3227,7 +3256,7 @@ onBeforeUnmount(() => {
             class="ghost-btn attach-btn"
             aria-label="画像や動画を添付"
             title="画像や動画を添付 (4件まで・動画は1本100MBまで)"
-            :disabled="sending || threadLoading || attachments.length >= ATTACH_MAX_COUNT"
+            :disabled="sending || threadLoading || sessionExpired || attachments.length >= ATTACH_MAX_COUNT"
             @click="onAttachButtonClick"
           ><svg class="attach-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg></button>
           <input
@@ -3245,7 +3274,7 @@ onBeforeUnmount(() => {
           </label>
           <span v-if="isWide" class="enter-hint">{{ enterSends ? 'Shift+Enterで改行' : 'Ctrl/⌘+Enterで送信' }}</span>
           <span v-if="draftLength > 0" class="draft-count" :class="{ over: draftTooLong }" role="status">{{ draftLength.toLocaleString('ja-JP') }} / {{ draftLimit.toLocaleString('ja-JP') }}<template v-if="draftTooLong">(超過。分けて送ってください)</template></span>
-          <button class="primary-btn" type="submit" :disabled="sending || threadLoading || attachmentsUploading || !draft.trim() || draftTooLong">{{ sending ? '送信中…' : '送信' }}</button>
+          <button class="primary-btn" type="submit" :disabled="sending || threadLoading || sessionExpired || attachmentsUploading || !draft.trim() || draftTooLong">{{ sending ? '送信中…' : '送信' }}</button>
         </div>
       </form>
     </div>

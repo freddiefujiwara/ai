@@ -10,6 +10,7 @@ describe('sendErrorReason', () => {
     expect(sendErrorReason(new Error('HTTP 503'))).toContain('一時的');
     expect(sendErrorReason(new Error('HTTP 403'))).toContain('HTTP 403');
     expect(sendErrorReason(new Error('text too long'))).toContain('長すぎ');
+    expect(sendErrorReason(new Error('unauthorized'))).toContain('ログインの有効期限');
     expect(sendErrorReason(new Error('quota_exceeded'))).toContain('quota_exceeded');
     expect(sendErrorReason(null)).toContain('分かりません');
   });
