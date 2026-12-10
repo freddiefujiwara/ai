@@ -14,6 +14,7 @@ import {
   LOCAL_THREADS_MAX, loadLocalThread, saveLocalThread, deleteLocalThread, clearLocalThreads,
   LIST_KEY, loadLocalList, saveLocalList, clearLocalList,
   newTempId,
+  loadPendingDeletes, savePendingDeletes,
 } from '../src/lib/localDb.js';
 
 const MSGS = [
@@ -277,5 +278,13 @@ describe('一覧の永続化', () => {
     await clearLocalList();
     expect(await loadLocalList()).toBeNull();
     expect(await getLocalMeta('other')).toBe('keep');
+  });
+
+  it('未完了の削除IDを保存して読み戻せる (仮IDと重複は落とす)', async () => {
+    expect(await loadPendingDeletes()).toEqual([]);
+    await savePendingDeletes(['c1', 'c2', 'c1', 'local-abc-0000']);
+    expect(await loadPendingDeletes()).toEqual(['c1', 'c2']);
+    await savePendingDeletes([]);
+    expect(await loadPendingDeletes()).toEqual([]);
   });
 });

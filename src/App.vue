@@ -11,6 +11,7 @@ import {
   isTempId, newTempId, enqueueOutbox, updateOutboxEntry, removeOutboxEntry,
   dueOutboxEntries, nextOutboxWakeMs, outboxBackoffMs, OUTBOX_MAX_ATTEMPTS,
   loadOutbox, saveOutbox, closeLocalDb,
+  addPendingDelete, removePendingDelete, loadPendingDeletes, savePendingDeletes, DELETE_MAX_ATTEMPTS,
   loadLocalThread, saveLocalThread, deleteLocalThread, clearLocalThreads,
   loadLocalList, saveLocalList, clearLocalList,
 } from './lib/localDb.js';
@@ -484,17 +485,11 @@ function invalidateThreadLoad() {
 }
 // 削除のインライン確認 (reader のフィード削除と同じ流儀):
 // window.confirm は使わず、押した行・操作行の中に確認を展開する。
-// 同時に展開するのは1件だけで、実行中は対象IDを deletingId に持つ。
+// 同時に展開するのは1件だけ。
 const confirmDeleteId = ref(null);
-const deletingId = ref(null);
-// 全削除 (一覧の通常会話・翻訳履歴の翻訳) のインライン確認と
-// 実行状態。単体削除の確認とは同時に開かず、開く側が他方を閉じる。
-// 実行中は対象の種別を deletingAllKind に持ち、進捗 (済み/対象の
-// 件数) を実行ボタンに出す。二重実行は deletingAllKind で防ぐ。
+// 全削除 (一覧の通常会話・翻訳履歴の翻訳) のインライン確認。
+// 単体削除の確認とは同時に開かず、開く側が他方を閉じる。
 const confirmDeleteAllKind = ref(''); // '' | 'chat' | 'translate'
-const deletingAllKind = ref('');
-const deleteAllDone = ref(0);
-const deleteAllTotal = ref(0);
 // 削除済みIDの墓標: 削除前に始まった背景更新が古い一覧で完了しても、
 // 消した会話が復活しないようにする。サーバー側の一覧から消えた
 // ことが確認できたIDは、その時点で墓標を外す。
@@ -748,6 +743,7 @@ async function resumeOutbox() {
     seedOutboxEchoes();
   }
   void flushOutbox();
+  void resumeDeletes();
 }
 
 function scheduleOutboxWake() {
@@ -2435,18 +2431,15 @@ function askDeleteFromHistory(h) {
 }
 
 function cancelDelete() {
-  if (deletingId.value || deletingAllKind.value) return;
   confirmDeleteId.value = null;
 }
 
 function askDeleteAll(kind) {
-  if (deletingAllKind.value || deletingId.value) return;
   confirmDeleteId.value = null;
   confirmDeleteAllKind.value = kind;
 }
 
 function cancelDeleteAll() {
-  if (deletingAllKind.value) return;
   confirmDeleteAllKind.value = '';
 }
 
@@ -2485,85 +2478,136 @@ function showDeleteError(message) {
   else listError.value = message;
 }
 
-async function doDelete(id) {
-  if (deletingId.value || deletingAllKind.value || !session.value || !id) return;
-  deletingId.value = id;
-  threadError.value = '';
-  listError.value = '';
-  translateHistoryError.value = '';
-  try {
-    if (isTempId(id)) {
-      // まだサーバーに無い仮会話: 未送信キューごと手元から落とすだけ。
-      outboxEntries.value = outboxEntries.value.filter((j) => j && (j.tempId || j.id) !== id);
-      persistOutbox();
-    } else {
-      await deleteRequest(session.value.token, id);
-    }
-    applyDeletedLocally(id);
-  } catch (e) {
-    if (handleAuthFailure(e)) return;
-    if (e && e.message === 'request not found') {
-      // 既に消えていた場合も、一覧から落として整合させる
-      // (reader の not_found の流儀)。
-      const wasThreadTarget = view.value === 'thread' && id === currentId.value;
-      applyDeletedLocally(id);
-      if (wasThreadTarget) listError.value = 'その会話は既に削除されています。';
-      else showDeleteError('その会話は既に削除されています。');
-    } else {
-      // 確認は開いたままにして、その場で再試行できるようにする。
-      showDeleteError('削除できませんでした。もう一度お試しください。');
-    }
-  } finally {
-    deletingId.value = null;
-  }
+// 削除は画面から先に消し、サーバーへの削除依頼は裏で送る。ai-gas の
+// delete は行の削除・Drive のゴミ箱・トリガー同期で数秒かかるため、
+// 終わるまで待つと画面が固まって見える。未完了のIDは端末に残し
+// (pendingDeletes)、閉じても再開できる。失敗しても自動で再送し、
+// 上限を超えたら元に戻してエラーを出す。
+const pendingDeletes = ref([]);
+const deleteAttempts = new Map();
+let deletesLoaded = false;
+let deleteFlushing = false;
+let deleteRetryTimer = null;
+
+function persistPendingDeletes() {
+  savePendingDeletes(pendingDeletes.value).catch(() => {});
 }
 
-// 全削除: 対象の種別 (一覧の通常会話=chat / 翻訳履歴の翻訳=
-// translate) の会話を1件ずつ削除する (ai-gas の delete を各会話に
-// 適用し、バックエンドの変更はなし)。成功した分はその場で画面
-// から落とし (墓標も付くため再取得でも復活しない)、失敗した分は
-// 残して、終わってから件数をその画面のエラー欄に出す。既に消えて
-// いた分は単体削除と同じく削除済みとして整合させる。認証切れは
-// 従来どおりサインイン画面へ倒し、残りは中断する。
-async function doDeleteAll(kind) {
-  if (deletingAllKind.value || deletingId.value || !session.value) return;
-  const ids = kind === 'translate'
-    ? [...translateAllIds.value]
-    : requests.value.map((r) => r.id);
-  if (ids.length === 0) {
-    confirmDeleteAllKind.value = '';
-    return;
+// 保留中のIDを墓標に載せ、一覧にも出さない (再読み込み後も隠す)。
+function hidePendingDeletes() {
+  const ids = pendingDeletes.value;
+  if (!ids.length) return;
+  deletedIds.value = new Set([...deletedIds.value, ...ids]);
+  deletedHistoryIds.value = new Set([...deletedHistoryIds.value, ...ids]);
+  requests.value = requests.value.filter((r) => !ids.includes(r.id));
+  translateHistory.value = translateHistory.value.filter((h) => !ids.includes(h.id));
+  translateAllIds.value = translateAllIds.value.filter((x) => !ids.includes(x));
+}
+
+async function resumeDeletes() {
+  if (!session.value) return;
+  if (!deletesLoaded) {
+    deletesLoaded = true;
+    try {
+      const saved = await loadPendingDeletes();
+      for (const id of saved) pendingDeletes.value = addPendingDelete(pendingDeletes.value, id);
+    } catch { /* 読めなければ空のまま */ }
+    hidePendingDeletes();
   }
-  deletingAllKind.value = kind;
-  deleteAllDone.value = 0;
-  deleteAllTotal.value = ids.length;
-  listError.value = '';
-  translateHistoryError.value = '';
-  let failed = 0;
+  void flushDeletes();
+}
+
+function enqueueDelete(id) {
+  pendingDeletes.value = addPendingDelete(pendingDeletes.value, id);
+  persistPendingDeletes();
+}
+
+function finishDelete(id) {
+  pendingDeletes.value = removePendingDelete(pendingDeletes.value, id);
+  deleteAttempts.delete(id);
+  persistPendingDeletes();
+}
+
+async function flushDeletes() {
+  if (deleteFlushing || !session.value) return;
+  deleteFlushing = true;
+  if (deleteRetryTimer) { clearTimeout(deleteRetryTimer); deleteRetryTimer = null; }
+  let retry = false;
   try {
-    for (const id of ids) {
+    for (const id of [...pendingDeletes.value]) {
+      if (!session.value) return;
       try {
         await deleteRequest(session.value.token, id);
-        applyDeletedLocally(id);
+        finishDelete(id);
       } catch (e) {
         if (handleAuthFailure(e)) return;
         if (e && e.message === 'request not found') {
-          applyDeletedLocally(id);
+          finishDelete(id);
+          continue;
+        }
+        const n = (deleteAttempts.get(id) || 0) + 1;
+        deleteAttempts.set(id, n);
+        if (n >= DELETE_MAX_ATTEMPTS) {
+          // 削除できなかった。墓標を外して一覧に戻し、知らせる。
+          finishDelete(id);
+          deletedIds.value = new Set([...deletedIds.value].filter((x) => x !== id));
+          deletedHistoryIds.value = new Set([...deletedHistoryIds.value].filter((x) => x !== id));
+          showDeleteError('削除できなかった会話があります。一覧に戻しました。もう一度お試しください。');
+          void loadList({ background: true });
+          void loadTranslateHistory();
         } else {
-          failed += 1;
+          retry = true;
         }
       }
-      deleteAllDone.value += 1;
-    }
-    confirmDeleteAllKind.value = '';
-    if (failed > 0) {
-      const message = `${failed}件を削除できませんでした。もう一度お試しください。`;
-      if (kind === 'translate') translateHistoryError.value = message;
-      else listError.value = message;
     }
   } finally {
-    deletingAllKind.value = '';
+    deleteFlushing = false;
+    if (retry && session.value) {
+      const worst = Math.max(...[...deleteAttempts.values()], 1);
+      deleteRetryTimer = setTimeout(() => { deleteRetryTimer = null; void flushDeletes(); }, 1000 * 2 ** Math.min(worst, DELETE_MAX_ATTEMPTS));
+    }
   }
+}
+
+async function doDelete(id) {
+  if (!session.value || !id) return;
+  threadError.value = '';
+  listError.value = '';
+  translateHistoryError.value = '';
+  if (isTempId(id)) {
+    // まだサーバーに無い仮会話: 未送信キューごと手元から落とすだけ。
+    outboxEntries.value = outboxEntries.value.filter((j) => j && (j.tempId || j.id) !== id);
+    persistOutbox();
+    applyDeletedLocally(id);
+    return;
+  }
+  enqueueDelete(id);
+  applyDeletedLocally(id);
+  void flushDeletes();
+}
+
+// 全削除: 対象の種別 (一覧の通常会話=chat / 翻訳履歴の翻訳=
+// translate) の会話を、まとめて画面から落として削除キューへ入れる。
+// サーバーへの削除は裏で1件ずつ送る。
+async function doDeleteAll(kind) {
+  if (!session.value) return;
+  const ids = kind === 'translate'
+    ? [...translateAllIds.value]
+    : requests.value.map((r) => r.id);
+  confirmDeleteAllKind.value = '';
+  if (ids.length === 0) return;
+  listError.value = '';
+  translateHistoryError.value = '';
+  for (const id of ids) {
+    if (isTempId(id)) {
+      outboxEntries.value = outboxEntries.value.filter((j) => j && (j.tempId || j.id) !== id);
+      persistOutbox();
+    } else {
+      enqueueDelete(id);
+    }
+    applyDeletedLocally(id);
+  }
+  void flushDeletes();
 }
 
 // 読み込めなかった添付画像はリンクごと隠す。壊れた画像アイコンを
@@ -2794,10 +2838,10 @@ onBeforeUnmount(() => {
           <button v-if="translateHistory.length > 0 && confirmDeleteAllKind !== 'translate'" class="danger-btn" type="button" @click="askDeleteAll('translate')">全削除</button>
         </div>
         <div v-if="confirmDeleteAllKind === 'translate'" class="delete-confirm">
-          <p>翻訳履歴をすべて（{{ deletingAllKind === 'translate' ? deleteAllTotal : translateAllIds.length }}件）削除しますか？メッセージもすべて削除されます。</p>
+          <p>翻訳履歴をすべて（{{ translateAllIds.length }}件）削除しますか？メッセージもすべて削除されます。</p>
           <div class="delete-confirm-actions">
-            <button class="danger-btn" type="button" :disabled="deletingAllKind === 'translate'" @click="doDeleteAll('translate')">{{ deletingAllKind === 'translate' ? `削除中... (${deleteAllDone}/${deleteAllTotal})` : 'すべて削除' }}</button>
-            <button class="ghost-btn" type="button" :disabled="deletingAllKind === 'translate'" @click="cancelDeleteAll">キャンセル</button>
+            <button class="danger-btn" type="button" @click="doDeleteAll('translate')">すべて削除</button>
+            <button class="ghost-btn" type="button" @click="cancelDeleteAll">キャンセル</button>
           </div>
         </div>
         <p v-if="translateHistoryError" class="error">{{ translateHistoryError }}</p>
@@ -2813,8 +2857,8 @@ onBeforeUnmount(() => {
             <div v-if="confirmDeleteId === h.id" class="delete-confirm">
               <p>この会話を削除しますか？メッセージもすべて削除されます。</p>
               <div class="delete-confirm-actions">
-                <button class="danger-btn" type="button" :disabled="deletingId === h.id" @click="doDelete(h.id)">{{ deletingId === h.id ? '削除中...' : '本当に削除' }}</button>
-                <button class="ghost-btn" type="button" :disabled="deletingId === h.id" @click="cancelDelete">キャンセル</button>
+                <button class="danger-btn" type="button" @click="doDelete(h.id)">本当に削除</button>
+                <button class="ghost-btn" type="button" @click="cancelDelete">キャンセル</button>
               </div>
             </div>
             <template v-else>
@@ -2867,10 +2911,10 @@ onBeforeUnmount(() => {
       <input v-if="requests.length > 0" v-model="listQuery" class="list-search" type="search" placeholder="依頼を検索" aria-label="依頼を検索" />
       <div v-if="requests.length > 0" class="list-actions">
         <div v-if="confirmDeleteAllKind === 'chat'" class="delete-confirm">
-          <p>すべての会話（{{ deletingAllKind === 'chat' ? deleteAllTotal : requests.length }}件）を削除しますか？メッセージもすべて削除されます。</p>
+          <p>すべての会話（{{ requests.length }}件）を削除しますか？メッセージもすべて削除されます。</p>
           <div class="delete-confirm-actions">
-            <button class="danger-btn" type="button" :disabled="deletingAllKind === 'chat'" @click="doDeleteAll('chat')">{{ deletingAllKind === 'chat' ? `削除中... (${deleteAllDone}/${deleteAllTotal})` : 'すべて削除' }}</button>
-            <button class="ghost-btn" type="button" :disabled="deletingAllKind === 'chat'" @click="cancelDeleteAll">キャンセル</button>
+            <button class="danger-btn" type="button" @click="doDeleteAll('chat')">すべて削除</button>
+            <button class="ghost-btn" type="button" @click="cancelDeleteAll">キャンセル</button>
           </div>
         </div>
         <details v-else-if="sideStyled" class="list-menu">
@@ -2894,8 +2938,8 @@ onBeforeUnmount(() => {
           <div v-if="confirmDeleteId === row.r.id" class="delete-confirm">
             <p>この会話を削除しますか？メッセージもすべて削除されます。</p>
             <div class="delete-confirm-actions">
-              <button class="danger-btn" type="button" :disabled="deletingId === row.r.id" @click="doDelete(row.r.id)">{{ deletingId === row.r.id ? '削除中...' : '本当に削除' }}</button>
-              <button class="ghost-btn" type="button" :disabled="deletingId === row.r.id" @click="cancelDelete">キャンセル</button>
+              <button class="danger-btn" type="button" @click="doDelete(row.r.id)">本当に削除</button>
+              <button class="ghost-btn" type="button" @click="cancelDelete">キャンセル</button>
             </div>
           </div>
           <template v-else>
@@ -2953,8 +2997,8 @@ onBeforeUnmount(() => {
         <div v-else-if="confirmDeleteId === currentId" class="delete-confirm">
           <p>この会話を削除しますか？メッセージもすべて削除されます。</p>
           <div class="delete-confirm-actions">
-            <button class="danger-btn" type="button" :disabled="deletingId === currentId" @click="doDelete(currentId)">{{ deletingId === currentId ? '削除中...' : '本当に削除' }}</button>
-            <button class="ghost-btn" type="button" :disabled="deletingId === currentId" @click="cancelDelete">キャンセル</button>
+            <button class="danger-btn" type="button" @click="doDelete(currentId)">本当に削除</button>
+            <button class="ghost-btn" type="button" @click="cancelDelete">キャンセル</button>
           </div>
         </div>
       </div>

@@ -8,6 +8,7 @@ import {
   dueOutboxEntries, nextOutboxWakeMs, OUTBOX_MAX_ATTEMPTS,
   saneThreadRecord, planThreadPrune, LOCAL_THREADS_MAX,
   saneListSnapshot, LOCAL_LIST_MAX,
+  sanePendingDeletes, addPendingDelete, removePendingDelete,
 } from '../src/lib/localDb.js';
 
 const askJob = (over = {}) => ({
@@ -232,5 +233,21 @@ describe('saneListSnapshot', () => {
     const list = saneListSnapshot(rows);
     expect(list).toHaveLength(LOCAL_LIST_MAX);
     expect(list.at(-1).id).toBe(`c${LOCAL_LIST_MAX - 1}`);
+  });
+});
+
+describe('未完了の削除キュー (純関数)', () => {
+  it('不正な値・仮ID・重複を落として、IDだけの配列にそろえる', () => {
+    expect(sanePendingDeletes(null)).toEqual([]);
+    expect(sanePendingDeletes(['c1', '', 5, 'local-abc-0000', 'c1', 'c2'])).toEqual(['c1', 'c2']);
+  });
+
+  it('addPendingDelete は重複なく足し、removePendingDelete は外す', () => {
+    let list = addPendingDelete([], 'c1');
+    list = addPendingDelete(list, 'c2');
+    list = addPendingDelete(list, 'c1');
+    expect(list).toEqual(['c1', 'c2']);
+    expect(removePendingDelete(list, 'c1')).toEqual(['c2']);
+    expect(removePendingDelete(undefined, 'c1')).toEqual([]);
   });
 });
