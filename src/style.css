@@ -1711,11 +1711,14 @@ button.ghost.active {
   white-space: nowrap;
 }
 
-/* 左ペインではボタンが右寄りなので、ラベルは右揃えにして欄外へ
-   はみ出さないようにする。 */
+/* 左ペインではボタンのすぐ下に「＋ 新しい依頼」があるため、
+   エラーラベルはボタンの左横に出す (下の操作を覆わず、レイアウトも
+   動かさない)。 */
 .req-sidebar .manual-refresh-error {
+  top: 50%;
   left: auto;
-  right: 0;
+  right: calc(100% + 6px);
+  transform: translateY(-50%);
 }
 
 .refresh-icon {
