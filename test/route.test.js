@@ -102,6 +102,7 @@ describe('engine param', () => {
     expect(parseEngineParam('groq')).toBe('groq');
     expect(parseEngineParam('instinct')).toBe('instinct');
     expect(parseEngineParam('muse-slack')).toBe('muse-slack');
+    expect(parseEngineParam('dot-slack')).toBe('dot-slack');
     expect(parseEngineParam('Muse')).toBeNull();
     expect(parseEngineParam('other')).toBeNull();
     expect(parseEngineParam(null)).toBeNull();
@@ -240,6 +241,8 @@ describe('buildRouteUrl', () => {
     expect(buildRouteUrl({
       base: '/ai/', view: 'translate', engine: 'muse-slack', from: 'ja', to: 'en',
     })).toBe('/ai/translate/ja-en/muse-slack');
+    expect(buildRouteUrl({ base: '/ai/', view: 'new', engine: 'dot-slack' })).toBe('/ai/new/dot-slack');
+    expect(parseRoutePath('/ai/translate/ja-en/dot-slack', '/ai/')).toMatchObject({ view: 'translate', engine: 'dot-slack' });
   });
 
   it('builds a thread URL from the path plus the engine segments', () => {

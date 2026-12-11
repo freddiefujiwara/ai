@@ -4,6 +4,7 @@
 // 送る (サーバー側は postData.contents を JSON.parse する)。
 import { API_URL } from '../config.js';
 import { withRetry } from './retry.js';
+import { isSlackEngine } from './chat.js';
 import { sliceVideo, readVideoChunk } from './attachVideo.js';
 
 function isRetryable(err) {
@@ -145,7 +146,7 @@ export async function uploadVideo(sessionToken, file, opts = {}) {
 export function ask(sessionToken, prompt, engine, opts = {}) {
   const { model, kind, attachments, ...rest } = opts || {};
   const body = { action: 'ask', sessionToken, prompt };
-  if (engine === 'groq' || engine === 'instinct' || engine === 'muse-slack') {
+  if (engine === 'groq' || isSlackEngine(engine)) {
     body.engine = engine;
     if (engine === 'groq' && model) body.model = model;
   }

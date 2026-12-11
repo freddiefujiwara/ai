@@ -237,7 +237,8 @@ const composerPlaceholder = computed(() =>
   effectiveEngine.value === 'groq' ? 'Groqへの質問を書く（即時応答）'
     : effectiveEngine.value === 'instinct' ? 'Instinctへの依頼を書く（Slack経由）'
       : effectiveEngine.value === 'muse-slack' ? 'Museへの依頼を書く（Slack経由）'
-        : 'Museへの依頼を書く');
+        : effectiveEngine.value === 'dot-slack' ? 'Dotへの依頼を書く（Slack経由）'
+          : 'Museへの依頼を書く');
 // 翻訳パネル (DeepL 式の専用画面)。原文・訳先・訳文と実行状態を
 // ここに持ち、Groq のときはブラウザから Groq を直接呼んで即時に
 // 表示し、裏で ai-gas に登録して会話履歴に残す (直接経路が使え
@@ -481,7 +482,7 @@ const sending = ref(false);
 let optimisticKey = ''; // 送信直後の仮表示のキー (showOptimisticOut)
 // 文字数の上限。サーバー(ai-gas)と同じ値: Muse(メール経由)は4000字、
 // Instinct・Muse（Slack経由）と Groq は20000字。
-const PROMPT_LIMITS = { Muse: 4000, instinct: 20000, groq: 20000, 'muse-slack': 20000 };
+const PROMPT_LIMITS = { Muse: 4000, instinct: 20000, groq: 20000, 'muse-slack': 20000, 'dot-slack': 20000 };
 const activeEngine = computed(() => normalizeEngine(currentId.value ? currentEngine.value : newEngine.value));
 const draftLimit = computed(() => PROMPT_LIMITS[activeEngine.value] || 4000);
 const draftLength = computed(() => draft.value.trim().length);
@@ -3166,6 +3167,13 @@ onBeforeUnmount(() => {
           :aria-pressed="translateEngine === 'muse-slack'"
           @click="translateEngine = 'muse-slack'"
         >Muse<span class="engine-note">Slack経由・非同期</span></button>
+        <button
+          type="button"
+          class="engine-option"
+          :class="{ active: translateEngine === 'dot-slack' }"
+          :aria-pressed="translateEngine === 'dot-slack'"
+          @click="translateEngine = 'dot-slack'"
+        >Dot<span class="engine-note">Slack経由・非同期</span></button>
       </div>
       <div v-if="translateEngine === 'groq'" class="model-select-row">
         <label class="model-select-label" for="translate-model-select">モデル</label>
@@ -3479,6 +3487,13 @@ onBeforeUnmount(() => {
           :aria-pressed="newEngine === 'muse-slack'"
           @click="newEngine = 'muse-slack'"
         >Muse<span class="engine-note">Slack経由・作業向き</span></button>
+        <button
+          type="button"
+          class="engine-option"
+          :class="{ active: newEngine === 'dot-slack' }"
+          :aria-pressed="newEngine === 'dot-slack'"
+          @click="newEngine = 'dot-slack'"
+        >Dot<span class="engine-note">Slack経由・作業向き</span></button>
       </div>
       <div v-if="effectiveEngine === 'groq'" class="model-select-row">
         <label class="model-select-label" for="chat-model-select">モデル</label>
