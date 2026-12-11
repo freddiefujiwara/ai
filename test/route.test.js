@@ -96,10 +96,12 @@ describe('engine param', () => {
     expect(engineToParam('Muse')).toBe('muse');
     expect(engineToParam('groq')).toBe('groq');
     expect(engineToParam('instinct')).toBe('instinct');
+    expect(engineToParam('muse-slack')).toBe('muse-slack');
     expect(engineToParam(null)).toBe('muse');
     expect(parseEngineParam('muse')).toBe('Muse');
     expect(parseEngineParam('groq')).toBe('groq');
     expect(parseEngineParam('instinct')).toBe('instinct');
+    expect(parseEngineParam('muse-slack')).toBe('muse-slack');
     expect(parseEngineParam('Muse')).toBeNull();
     expect(parseEngineParam('other')).toBeNull();
     expect(parseEngineParam(null)).toBeNull();
@@ -230,6 +232,14 @@ describe('buildRouteUrl', () => {
     expect(parseRoutePath('/ai/new/instinct', '/ai/')).toEqual({
       ...EMPTY, view: 'new', engine: 'instinct',
     });
+    expect(buildRouteUrl({ base: '/ai/', view: 'new', engine: 'muse-slack' }))
+      .toBe('/ai/new/muse-slack');
+    expect(parseRoutePath('/ai/new/muse-slack', '/ai/')).toEqual({
+      ...EMPTY, view: 'new', engine: 'muse-slack',
+    });
+    expect(buildRouteUrl({
+      base: '/ai/', view: 'translate', engine: 'muse-slack', from: 'ja', to: 'en',
+    })).toBe('/ai/translate/ja-en/muse-slack');
   });
 
   it('builds a thread URL from the path plus the engine segments', () => {

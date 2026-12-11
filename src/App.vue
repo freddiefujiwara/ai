@@ -17,7 +17,7 @@ import {
 } from './lib/localDb.js';
 import { waitStatus } from './lib/waitStatus.js';
 import { buildMeter } from './lib/meter.js';
-import { normalizeRequests, mergeMessages, threadTitle, statusLabel, shouldPoll, formatDateTime, displayTitle, normalizeEngine, engineLabel } from './lib/chat.js';
+import { normalizeRequests, mergeMessages, threadTitle, statusLabel, shouldPoll, formatDateTime, displayTitle, normalizeEngine, engineLabel, isSlackEngine } from './lib/chat.js';
 import { loadEnginePref, saveEnginePref } from './lib/engine.js';
 import { GROQ_MODELS, loadGroqModelPref, saveGroqModelPref } from './lib/model.js';
 import { threadIdFromPath, listPath, parseRoutePath, parseRouteQuery, buildRouteUrl, parseShareTokenHash } from './lib/route.js';
@@ -236,7 +236,8 @@ function onGroqModelChange(event) {
 const composerPlaceholder = computed(() =>
   effectiveEngine.value === 'groq' ? 'Groqへの質問を書く（即時応答）'
     : effectiveEngine.value === 'instinct' ? 'Instinctへの依頼を書く（Slack経由）'
-      : 'Museへの依頼を書く');
+      : effectiveEngine.value === 'muse-slack' ? 'Museへの依頼を書く（Slack経由）'
+        : 'Museへの依頼を書く');
 // 翻訳パネル (DeepL 式の専用画面)。原文・訳先・訳文と実行状態を
 // ここに持ち、Groq のときはブラウザから Groq を直接呼んで即時に
 // 表示し、裏で ai-gas に登録して会話履歴に残す (直接経路が使え
@@ -479,8 +480,8 @@ function onComposerKeydown(e) {
 const sending = ref(false);
 let optimisticKey = ''; // 送信直後の仮表示のキー (showOptimisticOut)
 // 文字数の上限。サーバー(ai-gas)と同じ値: Muse(メール経由)は4000字、
-// Instinct と Groq は20000字。
-const PROMPT_LIMITS = { Muse: 4000, instinct: 20000, groq: 20000 };
+// Instinct・Muse（Slack経由）と Groq は20000字。
+const PROMPT_LIMITS = { Muse: 4000, instinct: 20000, groq: 20000, 'muse-slack': 20000 };
 const activeEngine = computed(() => normalizeEngine(currentId.value ? currentEngine.value : newEngine.value));
 const draftLimit = computed(() => PROMPT_LIMITS[activeEngine.value] || 4000);
 const draftLength = computed(() => draft.value.trim().length);
@@ -1986,8 +1987,8 @@ async function openThread(id, { push = true } = {}) {
   // 前回の内容 (キャッシュ) を出した直後に、取得を待たず最新へ着地する。
   // 取得後の位置合わせまで画面が中途半端な位置のまま見えるのを防ぐ。
   if (cached && cached.messages.length > 0) { await scrollToLatest(); holdLanding(seq); }
-  // Slack の返信を取り込むのは instinct の会話だけ (サーバー側)。
-  const fast = !cached && currentEngine.value === 'instinct';
+  // Slack の返信を取り込むのは Slack 経由の会話だけ (サーバー側)。
+  const fast = !cached && isSlackEngine(currentEngine.value);
   let res;
   try {
     // 初めて開く会話は、まず保存済みの内容だけを速く取って表示する
@@ -2171,7 +2172,7 @@ function syncThreadPolling(status) {
   const stopped = !!(currentId.value && stoppedWaiting.value[currentId.value]);
   const ms = status === 'pending' ? (stopped ? TIMEOUT_POLL_MS : PENDING_POLL_MS)
     : status === 'timeout' ? TIMEOUT_POLL_MS
-    : status === 'replied' && currentEngine.value === 'instinct' ? 15_000
+    : status === 'replied' && isSlackEngine(currentEngine.value) ? 15_000
       : 0;
   if (ms === 0) {
     stopPolling({ preserveSendLanding: true });
@@ -2383,7 +2384,7 @@ async function fetchTranslateOnce() {
       translateOutput.value = latest;
       translateStatus.value = 'replied';
       if (changed) loadTranslateHistory();
-      if (translateRunEngine === 'instinct') {
+      if (isSlackEngine(translateRunEngine)) {
         translatePollMs = 15_000;
         return true;
       }
@@ -2406,7 +2407,7 @@ async function fetchTranslateOnce() {
       return true;
     }
     if (await recoverTranslateFromHistory()) {
-      if (translateRunEngine === 'instinct') {
+      if (isSlackEngine(translateRunEngine)) {
         translatePollMs = 15_000;
         return true;
       }
@@ -2491,7 +2492,7 @@ async function runTranslate() {
     // ask の応答を受け取れなくても、裏側で受け付けられて翻訳が
     // 完了していることがある。再送信せず履歴から拾う。
     if (await recoverTranslateFromHistory()) {
-      if (translateRunEngine === 'instinct') { translatePollMs = 15_000; scheduleTranslatePoll(); }
+      if (isSlackEngine(translateRunEngine)) { translatePollMs = 15_000; scheduleTranslatePoll(); }
       return;
     }
     translateStatus.value = 'error';
@@ -3158,6 +3159,13 @@ onBeforeUnmount(() => {
           :aria-pressed="translateEngine === 'instinct'"
           @click="translateEngine = 'instinct'"
         >Instinct<span class="engine-note">Slack経由・非同期</span></button>
+        <button
+          type="button"
+          class="engine-option"
+          :class="{ active: translateEngine === 'muse-slack' }"
+          :aria-pressed="translateEngine === 'muse-slack'"
+          @click="translateEngine = 'muse-slack'"
+        >Muse<span class="engine-note">Slack経由・非同期</span></button>
       </div>
       <div v-if="translateEngine === 'groq'" class="model-select-row">
         <label class="model-select-label" for="translate-model-select">モデル</label>
@@ -3464,6 +3472,13 @@ onBeforeUnmount(() => {
           :aria-pressed="newEngine === 'instinct'"
           @click="newEngine = 'instinct'"
         >Instinct<span class="engine-note">Slack経由・作業向き</span></button>
+        <button
+          type="button"
+          class="engine-option"
+          :class="{ active: newEngine === 'muse-slack' }"
+          :aria-pressed="newEngine === 'muse-slack'"
+          @click="newEngine = 'muse-slack'"
+        >Muse<span class="engine-note">Slack経由・作業向き</span></button>
       </div>
       <div v-if="effectiveEngine === 'groq'" class="model-select-row">
         <label class="model-select-label" for="chat-model-select">モデル</label>

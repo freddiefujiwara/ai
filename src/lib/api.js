@@ -134,7 +134,8 @@ export async function uploadVideo(sessionToken, file, opts = {}) {
 
 // 新しい依頼を送る。-> { ok, id, status, engine }
 // engine は 'Muse' (メール橋・非同期) / 'groq' (即時応答) /
-// 'instinct' (Slack 経由・非同期)。省略時はサーバー側の既定
+// 'instinct' (Slack 経由・非同期) / 'muse-slack' (Muse への
+// Slack 経由・非同期)。省略時はサーバー側の既定
 // (Muse) になるので、Muse 以外のときだけ送る。
 // opts.model は Groq のモデル指定 (許可リスト内のみサーバーが採用し、
 // それ以外はサーバー側の既定に倒れる)。groq の ask のときだけ送る。
@@ -144,7 +145,7 @@ export async function uploadVideo(sessionToken, file, opts = {}) {
 export function ask(sessionToken, prompt, engine, opts = {}) {
   const { model, kind, attachments, ...rest } = opts || {};
   const body = { action: 'ask', sessionToken, prompt };
-  if (engine === 'groq' || engine === 'instinct') {
+  if (engine === 'groq' || engine === 'instinct' || engine === 'muse-slack') {
     body.engine = engine;
     if (engine === 'groq' && model) body.model = model;
   }

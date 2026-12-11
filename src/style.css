@@ -678,6 +678,11 @@ button.ghost.active {
   color: var(--primary);
 }
 
+.engine-chip.muse-slack {
+  background: var(--surface-elevated);
+  color: var(--primary);
+}
+
 .engine-toggle {
   display: flex;
   gap: 8px;
