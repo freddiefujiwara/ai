@@ -11,26 +11,27 @@ export function statusLabel(status) {
 }
 
 // 会話のエンジン (ai-gas の engine 列)。'groq' / 'instinct' /
-// 'muse-slack' 以外はすべて 'Muse' として扱う (engine 列が無い
+// 'muse-slack' / 'dot-slack' 以外はすべて 'Muse' として扱う (engine 列が無い
 // 旧データ・旧バックエンド互換)。
 export const ENGINE_LABELS = {
   Muse: 'Muse',
   groq: 'Groq',
   instinct: 'Instinct',
   'muse-slack': 'Muse（Slack経由）',
+  'dot-slack': 'Dot（Slack経由）',
 };
 
 export function normalizeEngine(engine) {
   if (engine === 'groq') return 'groq';
   if (engine === 'instinct') return 'instinct';
-  if (engine === 'muse-slack') return 'muse-slack';
+  if (engine === 'muse-slack' || engine === 'dot-slack') return engine;
   return 'Muse';
 }
 
-// Slack 経由でやり取りするエンジン (instinct と Muse（Slack経由）)。
+// Slack 経由でやり取りするエンジン。
 // 返信はスレッド回収で届き、受付の後に本回答が来ることがある。
 export function isSlackEngine(engine) {
-  return engine === 'instinct' || engine === 'muse-slack';
+  return engine === 'instinct' || engine === 'muse-slack' || engine === 'dot-slack';
 }
 
 export function engineLabel(engine) {

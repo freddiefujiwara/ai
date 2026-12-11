@@ -678,19 +678,21 @@ button.ghost.active {
   color: var(--primary);
 }
 
-.engine-chip.muse-slack {
+.engine-chip.muse-slack,
+.engine-chip.dot-slack {
   background: var(--surface-elevated);
   color: var(--primary);
 }
 
 .engine-toggle {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin: 0 0 10px;
 }
 
 .engine-option {
-  flex: 1;
+  flex: 1 0 6rem;
   font: inherit;
   font-weight: 700;
   color: var(--muted);

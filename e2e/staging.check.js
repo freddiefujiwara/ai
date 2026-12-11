@@ -1199,14 +1199,17 @@ test("ai staging header tabs switch screens, drive the URL and fit at phone widt
   await page.locator(".engine-option", { hasText: "Instinct" }).click();
   await expect(page.locator(".composer .attach-btn")).toBeVisible();
   await expect(page).toHaveURL(/\/ai\/staging\/new\/instinct$/);
-  // Engine order: Instinct / Muse (Slack) / Groq; no mail engine.
+  // Engine order: Instinct / Muse (Slack) / Dot (Slack) / Groq; no mail engine.
   await expect(page.locator(".engine-option")).toHaveText([
-    /Instinct/, /Muse/, /Groq/,
+    /Instinct/, /Muse/, /Dot/, /Groq/,
   ]);
   // Muse over Slack: its own option, URL segment and attachments.
   await page.getByRole("button", { name: "Muse Slack経由・作業向き" }).click();
   await expect(page.locator(".composer .attach-btn")).toBeVisible();
   await expect(page).toHaveURL(/\/ai\/staging\/new\/muse-slack$/);
+  await page.getByRole("button", { name: "Dot Slack経由・作業向き" }).click();
+  await expect(page.getByRole("button", { name: "Dot Slack経由・作業向き" })).toHaveAttribute("aria-pressed", "true");
+  await expect(page).toHaveURL(/\/ai\/staging\/new\/dot-slack$/);
   await page.locator(".engine-option", { hasText: "Instinct" }).click();
   await expect(page).toHaveURL(/\/ai\/staging\/new\/instinct$/);
   if ((page.viewportSize()?.width ?? 0) >= 900) {

@@ -56,6 +56,7 @@ describe('engine helpers', () => {
     expect(normalizeEngine('groq')).toBe('groq');
     expect(normalizeEngine('instinct')).toBe('instinct');
     expect(normalizeEngine('muse-slack')).toBe('muse-slack');
+    expect(normalizeEngine('dot-slack')).toBe('dot-slack');
     expect(normalizeEngine('Muse')).toBe('Muse');
     expect(normalizeEngine(undefined)).toBe('Muse');
     expect(normalizeEngine(null)).toBe('Muse');
@@ -64,12 +65,14 @@ describe('engine helpers', () => {
     expect(engineLabel('groq')).toBe('Groq');
     expect(engineLabel('instinct')).toBe('Instinct');
     expect(engineLabel('muse-slack')).toBe('Muse（Slack経由）');
+    expect(engineLabel('dot-slack')).toBe('Dot（Slack経由）');
     expect(engineLabel('Muse')).toBe('Muse');
     expect(engineLabel(undefined)).toBe('Muse');
   });
-  it('isSlackEngine covers instinct and muse-slack only', () => {
+  it('isSlackEngine covers all three Slack engines', () => {
     expect(isSlackEngine('instinct')).toBe(true);
     expect(isSlackEngine('muse-slack')).toBe(true);
+    expect(isSlackEngine('dot-slack')).toBe(true);
     expect(isSlackEngine('Muse')).toBe(false);
     expect(isSlackEngine('groq')).toBe(false);
   });

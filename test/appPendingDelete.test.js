@@ -27,16 +27,22 @@ let app;
 let el;
 
 const items = () => [...el.querySelectorAll('.request-item')];
-const wait = (ms = 50) => new Promise((r) => setTimeout(r, ms));
 
 async function mountList() {
   app = createApp(App);
   app.mount(el);
-  await wait();
-  [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
-  await wait();
-  el.querySelector('.nav-menu')?.click();
-  await wait();
+  const requestTab = await vi.waitFor(() => {
+    const tab = [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼'));
+    expect(tab).toBeDefined();
+    return tab;
+  });
+  requestTab.click();
+  const menu = await vi.waitFor(() => {
+    const button = el.querySelector('.nav-menu');
+    expect(button).not.toBeNull();
+    return button;
+  });
+  menu.click();
 }
 
 beforeEach(() => {
@@ -65,14 +71,17 @@ describe('削除が失われない', () => {
   it('サーバーの応答前に、未完了の削除を端末へ保存する', async () => {
     deleteRequest.mockImplementation(() => new Promise(() => {})); // 永遠に応答しない
     await mountList();
-    expect(items()).toHaveLength(2);
+    await vi.waitFor(() => expect(items()).toHaveLength(2));
     const first = items().find((li) => li.textContent.includes('一件目の会話'));
     first.querySelector('.danger-btn').click();
-    await wait();
-    [...first.querySelectorAll('.delete-confirm-actions button')].find((b) => b.textContent.includes('本当に削除')).click();
-    await wait();
-    expect(items()).toHaveLength(1);
-    expect(await loadPendingDeletes()).toEqual(['c1']);
+    const confirm = await vi.waitFor(() => {
+      const button = [...first.querySelectorAll('.delete-confirm-actions button')].find((b) => b.textContent.includes('本当に削除'));
+      expect(button).toBeDefined();
+      return button;
+    });
+    confirm.click();
+    await vi.waitFor(() => expect(items()).toHaveLength(1));
+    await vi.waitFor(async () => expect(await loadPendingDeletes()).toEqual(['c1']));
   });
 
   it('再読み込み後も、保存済みの未完了の削除を一覧から隠して続きを送る', async () => {
@@ -80,7 +89,7 @@ describe('削除が失われない', () => {
     await mountList();
     await vi.waitFor(() => expect(deleteRequest).toHaveBeenCalledWith('dummy', 'c1'));
     // サーバーの一覧がまだ c1 を返していても出さない。
-    expect(items()).toHaveLength(1);
+    await vi.waitFor(() => expect(items()).toHaveLength(1));
     expect(items()[0].textContent).toContain('二件目の会話');
     // 送れたので、保存分は空になる。
     await vi.waitFor(async () => expect(await loadPendingDeletes()).toEqual([]));

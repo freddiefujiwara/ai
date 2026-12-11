@@ -160,7 +160,7 @@ describe('api wrapper', () => {
     expect(JSON.parse(seen[1].init.body)).toEqual({ action: 'issueShareLink', sessionToken: 's' });
   });
 
-  it('ask sends engine for groq, instinct and muse-slack conversations', async () => {
+  it('ask sends engine for groq, instinct, muse-slack and dot-slack conversations', async () => {
     const seen = [];
     const f = okFetcher({ ok: true, id: 'x', status: 'replied', engine: 'groq' }, seen);
     await ask('s', 'quick question', 'groq', { apiUrl: 'https://example.invalid/exec', fetcher: f });
@@ -171,6 +171,8 @@ describe('api wrapper', () => {
     expect(JSON.parse(seen[2].init.body)).toEqual({ action: 'ask', sessionToken: 's', prompt: 'do this', engine: 'instinct' });
     await ask('s', 'do this too', 'muse-slack', { apiUrl: 'https://example.invalid/exec', fetcher: f });
     expect(JSON.parse(seen[3].init.body)).toEqual({ action: 'ask', sessionToken: 's', prompt: 'do this too', engine: 'muse-slack' });
+    await ask('s', 'hello Dot', 'dot-slack', { apiUrl: 'https://example.invalid/exec', fetcher: f });
+    expect(JSON.parse(seen[4].init.body)).toEqual({ action: 'ask', sessionToken: 's', prompt: 'hello Dot', engine: 'dot-slack' });
   });
 
   it('ask sends model only for groq, and keeps it out of the request options', async () => {
