@@ -3439,8 +3439,7 @@ onBeforeUnmount(() => {
         </div>
         </template>
       </div>
-      <p v-if="awaitingDelivery && !threadLoading" class="pending-note" role="status">サーバーの受け付けをまだ確認できていません。</p>
-      <p v-else-if="isPending && !threadLoading && !waitingStopped" class="pending-note"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>返信を待っています（目安1〜2分、最大10分）<button class="ghost-btn stop-wait" type="button" @click="stopWaiting">待つのをやめる</button></p>
+      <p v-if="isPending && !threadLoading && !waitingStopped" class="pending-note"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>返信を待っています（目安1〜2分、最大10分）<button class="ghost-btn stop-wait" type="button" @click="stopWaiting">待つのをやめる</button></p>
       <p v-else-if="isPending && !threadLoading" class="pending-note stopped">待つのをやめました。返信が届けば、ここに表示されます。<button class="ghost-btn stop-wait" type="button" @click="resumeWaiting">また待つ</button></p>
       <p v-if="currentStatus === 'timeout' && !threadLoading" class="error">返信がまだ届いていません。届き次第、ここに表示されます。</p>
       <div v-if="!currentId" class="engine-toggle" role="group" aria-label="相手のAIを選ぶ">
@@ -3477,7 +3476,12 @@ onBeforeUnmount(() => {
              開くと fixed の bottom はレイアウトビューポート基準のまま
              (見た目の中央に浮いて入力欄に重なる) ため、sticky の
              composer 直上に絶対配置する。 -->
-        <button v-if="!atLatest && displayMessages.length > 0" class="to-latest" type="button" aria-label="最新へ" @click="scrollToLatest">↓ 最新へ</button>
+        <!-- 送信中は、スクロール位置に関係なく入力欄の上に状態を出す。
+             受付確認までは画面を動かさない決まりのため、最下部から離れて
+             いると本文末尾の注意文が見えず、送信が無反応に見える。
+             状態表示だけの追加で、自動スクロールの条件は変えない。 -->
+        <p v-if="awaitingDelivery && !threadLoading" class="send-pending-pill" role="status">サーバーの受け付けをまだ確認できていません。</p>
+        <button v-if="!atLatest && displayMessages.length > 0" class="to-latest" :class="{ raised: awaitingDelivery && !threadLoading }" type="button" aria-label="最新へ" @click="scrollToLatest">↓ 最新へ</button>
         <div v-if="canAttach && attachments.length" class="attach-preview">
           <div
             v-for="a in attachments"
