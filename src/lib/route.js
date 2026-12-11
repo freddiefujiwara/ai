@@ -23,7 +23,7 @@
 // でハッシュを消す。share セグメント自体も会話IDと衝突しない
 // よう予約語に含める。
 //
-// <engine> は muse | groq | instinct、<modelKey> は Groq モデルの短縮キー
+// <engine> は muse | groq | instinct | muse-slack、<modelKey> は Groq モデルの短縮キー
 // (model.js の groqModelToKey / groqModelFromKey)。モデルは
 // エンジンが groq のときだけ付く。
 //
@@ -85,8 +85,8 @@ export function threadIdFromPath(pathname, base) {
 // 旧クエリ共通)、書き出しは常に 'muse' にそろえる。開いた URL
 // に旧表記が残っていれば、App.vue の syncUrl が表示直後に
 // 'muse' のパスへ replaceState で置き換える。
-const ENGINE_TO_URL_SEGMENT = { Muse: 'muse', groq: 'groq', instinct: 'instinct' };
-const ENGINE_FROM_URL_SEGMENT = { muse: 'Muse', groq: 'groq', instinct: 'instinct', claude: 'Muse' };
+const ENGINE_TO_URL_SEGMENT = { Muse: 'muse', groq: 'groq', instinct: 'instinct', 'muse-slack': 'muse-slack' };
+const ENGINE_FROM_URL_SEGMENT = { muse: 'Muse', groq: 'groq', instinct: 'instinct', 'muse-slack': 'muse-slack', claude: 'Muse' };
 
 export function engineToParam(engine) {
   return ENGINE_TO_URL_SEGMENT[engine] || 'muse';

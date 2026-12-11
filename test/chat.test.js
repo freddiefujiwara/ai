@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { normalizeRequests, mergeMessages, threadTitle, shouldPoll, formatDateTime, statusLabel, displayTitle, normalizeEngine, engineLabel } from '../src/lib/chat.js';
+import { normalizeRequests, mergeMessages, threadTitle, shouldPoll, formatDateTime, statusLabel, displayTitle, normalizeEngine, engineLabel, isSlackEngine } from '../src/lib/chat.js';
 
 describe('normalizeRequests', () => {
   it('drops junk and duplicate ids, keeps order', () => {
@@ -45,8 +45,9 @@ describe('normalizeRequests', () => {
       { id: 'c' },
       { id: 'd', engine: 'bogus' },
       { id: 'e', engine: 'instinct' },
+      { id: 'f', engine: 'muse-slack' },
     ]);
-    expect(out.map((r) => r.engine)).toEqual(['groq', 'Muse', 'Muse', 'Muse', 'instinct']);
+    expect(out.map((r) => r.engine)).toEqual(['groq', 'Muse', 'Muse', 'Muse', 'instinct', 'muse-slack']);
   });
 });
 
@@ -54,6 +55,7 @@ describe('engine helpers', () => {
   it('normalizeEngine keeps groq and instinct', () => {
     expect(normalizeEngine('groq')).toBe('groq');
     expect(normalizeEngine('instinct')).toBe('instinct');
+    expect(normalizeEngine('muse-slack')).toBe('muse-slack');
     expect(normalizeEngine('Muse')).toBe('Muse');
     expect(normalizeEngine(undefined)).toBe('Muse');
     expect(normalizeEngine(null)).toBe('Muse');
@@ -61,8 +63,15 @@ describe('engine helpers', () => {
   it('engineLabel names all engines', () => {
     expect(engineLabel('groq')).toBe('Groq');
     expect(engineLabel('instinct')).toBe('Instinct');
+    expect(engineLabel('muse-slack')).toBe('Muse（Slack経由）');
     expect(engineLabel('Muse')).toBe('Muse');
     expect(engineLabel(undefined)).toBe('Muse');
+  });
+  it('isSlackEngine covers instinct and muse-slack only', () => {
+    expect(isSlackEngine('instinct')).toBe(true);
+    expect(isSlackEngine('muse-slack')).toBe(true);
+    expect(isSlackEngine('Muse')).toBe(false);
+    expect(isSlackEngine('groq')).toBe(false);
   });
 });
 
