@@ -133,7 +133,7 @@ describe('URL carries the view and the selections as a path', () => {
       .find((b) => b.textContent.includes('Muse'));
     claudeBtn.click();
     await flush();
-    expect(window.location.pathname).toBe('/ai/new/muse');
+    expect(window.location.pathname).toBe('/ai/new/muse-slack');
     expect(window.history.length).toBe(before);
   });
 
@@ -157,7 +157,7 @@ describe('URL carries the view and the selections as a path', () => {
     tab('依頼').click();
     await flush();
     expect(window.history.length).toBe(before + 1);
-    expect(window.location.pathname).toBe('/ai/new/muse');
+    expect(window.location.pathname).toBe('/ai/new/instinct');
 
     el.querySelector('.nav-menu').click();
     await flush();
@@ -280,7 +280,7 @@ describe('legacy query URLs (PR #21) migrate to paths', () => {
     await mountAt('/ai/?v=translate&e=claude&from=ja&to=zh');
     expect(el.querySelector('.translate-source-select').value).toBe('ja');
     expect(el.querySelector('.translate-target-select').value).toBe('zh');
-    expect(window.location.pathname).toBe('/ai/translate/ja-zh/muse');
+    expect(window.location.pathname).toBe('/ai/translate/ja-zh/muse-slack');
     expect(window.location.search).toBe('');
   });
 
@@ -304,7 +304,7 @@ describe('legacy query URLs (PR #21) migrate to paths', () => {
   it('drops the internal ?rv= reload marker once loaded', async () => {
     await mountAt('/ai/new?rv=1234567890');
     expect(el.querySelector('.composer')).not.toBeNull();
-    expect(window.location.pathname).toBe('/ai/new/muse');
+    expect(window.location.pathname).toBe('/ai/new/instinct');
     expect(window.location.search).toBe('');
   });
 });
@@ -316,14 +316,14 @@ describe('legacy /claude path segments migrate to /muse', () => {
     const muse = [...el.querySelectorAll('.engine-option')]
       .find((b) => b.textContent.includes('Muse'));
     expect(muse.classList.contains('active')).toBe(true);
-    expect(window.location.pathname).toBe('/ai/translate/ja-zh/muse');
+    expect(window.location.pathname).toBe('/ai/translate/ja-zh/muse-slack');
     expect(window.history.length).toBe(before + 1); // only mountAt's pushState
   });
 
   it('rewrites the new-conversation path on load', async () => {
     await mountAt('/ai/new/claude');
     expect(el.querySelector('.thread-title')?.textContent).toContain('新しい依頼');
-    expect(window.location.pathname).toBe('/ai/new/muse');
+    expect(window.location.pathname).toBe('/ai/new/muse-slack');
   });
 
   it('rewrites a thread path on load', async () => {
