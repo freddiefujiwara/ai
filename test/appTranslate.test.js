@@ -190,7 +190,7 @@ describe('translate panel', () => {
     expect(output.textContent).not.toContain('翻訳中');
   });
 
-  it('honours a fixed source language and switching the engine to Muse; swap moves the translation into the input', async () => {
+  it('honours a fixed source language and switching the engine to Muse (Slack); swap moves the translation into the input', async () => {
     const original = '固定の原文です';
     ask.mockImplementation(async () => ({ ok: true, id: 't2', status: 'replied', engine: 'Muse' }));
     result.mockImplementation(async () => ({
@@ -215,7 +215,7 @@ describe('translate panel', () => {
 
     expect(ask).toHaveBeenCalledTimes(1);
     expect(ask.mock.calls[0][1]).toBe(buildTranslateRequest(original, { source: 'ja', target: 'en' }));
-    expect(ask.mock.calls[0][2]).toBe('Muse');
+    expect(ask.mock.calls[0][2]).toBe('muse-slack');
     expect(el.querySelector('.translate-output').textContent).toContain('Translated text.');
 
     // Swap: en <-> ja, and the translation becomes the new input.

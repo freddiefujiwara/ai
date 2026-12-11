@@ -8,9 +8,11 @@ export const ENGINE_PREF_KEY = 'ai:engine:v1';
 
 export function loadEnginePref(storage = localStorage) {
   try {
-    return normalizeEngine(storage.getItem(ENGINE_PREF_KEY));
+    const engine = normalizeEngine(storage.getItem(ENGINE_PREF_KEY));
+    // メール経由はUIから削除したため、保存済みの好みは Instinct へ倒す。
+    return engine === 'Muse' ? 'instinct' : engine;
   } catch {
-    return 'Muse';
+    return 'instinct';
   }
 }
 

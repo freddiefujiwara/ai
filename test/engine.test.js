@@ -11,11 +11,11 @@ function fakeStorage(initial = {}) {
 }
 
 describe('engine preference', () => {
-  it('defaults to Muse when nothing is stored', () => {
-    expect(loadEnginePref(fakeStorage())).toBe('Muse');
+  it('defaults to Instinct when nothing is stored', () => {
+    expect(loadEnginePref(fakeStorage())).toBe('instinct');
   });
 
-  it('round-trips groq and normalizes junk to Muse', () => {
+  it('round-trips groq and falls back to Instinct for junk and the removed mail engine', () => {
     const s = fakeStorage();
     saveEnginePref('groq', s);
     expect(s.map.get(ENGINE_PREF_KEY)).toBe('groq');
@@ -23,7 +23,9 @@ describe('engine preference', () => {
     saveEnginePref('instinct', s);
     expect(loadEnginePref(s)).toBe('instinct');
     saveEnginePref('something-else', s);
-    expect(loadEnginePref(s)).toBe('Muse');
+    expect(loadEnginePref(s)).toBe('instinct');
+    saveEnginePref('Muse', s);
+    expect(loadEnginePref(s)).toBe('instinct');
   });
 
   it('survives a throwing storage', () => {
@@ -31,7 +33,7 @@ describe('engine preference', () => {
       getItem() { throw new Error('nope'); },
       setItem() { throw new Error('nope'); },
     };
-    expect(loadEnginePref(broken)).toBe('Muse');
+    expect(loadEnginePref(broken)).toBe('instinct');
     expect(() => saveEnginePref('groq', broken)).not.toThrow();
   });
 });
