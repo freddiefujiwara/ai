@@ -1200,7 +1200,7 @@ test("ai staging header tabs switch screens, drive the URL and fit at phone widt
   await expect(page.locator(".composer .attach-btn")).toBeVisible();
   await expect(page).toHaveURL(/\/ai\/staging\/new\/muse$/);
   // Muse over Slack: its own option, URL segment and attachments.
-  await page.locator(".engine-option", { hasText: "Slack経由・作業向き" }).last().click();
+  await page.locator(".engine-option").filter({ hasText: /^Muse/ }).click();
   await expect(page.locator(".composer .attach-btn")).toBeVisible();
   await expect(page).toHaveURL(/\/ai\/staging\/new\/muse-slack$/);
   await page.locator(".engine-option", { hasText: "じっくり" }).click();
