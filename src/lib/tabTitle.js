@@ -1,4 +1,4 @@
-// ブラウザのタブ名に未読の返信の数を出す: 「(2) AI｜藤原史和」。
+// ブラウザのタブ名に未読の返信の数を出す: 「(2) AI」。
 // 通知 (push) は使わず、タブを開いたままの人に見える印だけにする。
 export function tabTitle(base, unread) {
   const n = Number(unread);
