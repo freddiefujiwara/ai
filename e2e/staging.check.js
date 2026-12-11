@@ -462,7 +462,7 @@ test("ai staging per-thread URLs: open, reload, back and deep link", async ({ pa
   // Browser back: returns to the new-request path and popstate
   // restores that screen (the list is only in the drawer).
   await page.goBack();
-  await expect(page).toHaveURL(/\/ai\/staging\/new\/muse$/);
+  await expect(page).toHaveURL(/\/ai\/staging\/new\/instinct$/);
   await expect(page.locator(".composer textarea")).toBeVisible();
 
   // Deep link: visiting a thread URL directly opens that thread.
@@ -1179,7 +1179,7 @@ test("ai staging header tabs switch screens, drive the URL and fit at phone widt
   const narrow = (page.viewportSize()?.width ?? 0) < 900;
   await tabList.click();
   await expect(tabList).toHaveClass(/active/);
-  await expect(page).toHaveURL(/\/ai\/staging\/new\/muse$/);
+  await expect(page).toHaveURL(/\/ai\/staging\/new\/instinct$/);
   await expect(page.locator(".composer textarea")).toBeVisible();
   if (narrow) await page.locator(".nav-menu").click();
   await expect(page.locator(".req-title", { hasText: "タブ確認用の会話" })).toBeVisible();
@@ -1189,22 +1189,26 @@ test("ai staging header tabs switch screens, drive the URL and fit at phone widt
   await expect(page.locator(".thread-title")).toHaveText("新しい依頼");
   await expect(page.locator(".composer textarea")).toBeVisible();
   await expect(tabList).toHaveClass(/active/);
-  await expect(page).toHaveURL(/\/ai\/staging\/new\/muse$/);
+  await expect(page).toHaveURL(/\/ai\/staging\/new\/instinct$/);
 
   // Image attachments: the 📎 button shows for Muse/Instinct and
   // hides for Groq (which cannot handle images).
   await expect(page.locator(".composer .attach-btn")).toBeVisible();
   await page.locator(".engine-option", { hasText: "Groq" }).click();
   await expect(page.locator(".composer .attach-btn")).toHaveCount(0);
-  await page.locator(".engine-option", { hasText: "じっくり" }).click();
+  await page.locator(".engine-option", { hasText: "Instinct" }).click();
   await expect(page.locator(".composer .attach-btn")).toBeVisible();
-  await expect(page).toHaveURL(/\/ai\/staging\/new\/muse$/);
+  await expect(page).toHaveURL(/\/ai\/staging\/new\/instinct$/);
+  // Engine order: Instinct / Muse (Slack) / Groq; no mail engine.
+  await expect(page.locator(".engine-option")).toHaveText([
+    /Instinct/, /Muse/, /Groq/,
+  ]);
   // Muse over Slack: its own option, URL segment and attachments.
   await page.getByRole("button", { name: "Muse Slack経由・作業向き" }).click();
   await expect(page.locator(".composer .attach-btn")).toBeVisible();
   await expect(page).toHaveURL(/\/ai\/staging\/new\/muse-slack$/);
-  await page.locator(".engine-option", { hasText: "じっくり" }).click();
-  await expect(page).toHaveURL(/\/ai\/staging\/new\/muse$/);
+  await page.locator(".engine-option", { hasText: "Instinct" }).click();
+  await expect(page).toHaveURL(/\/ai\/staging\/new\/instinct$/);
   if ((page.viewportSize()?.width ?? 0) >= 900) {
     // Desktop: two panes. The list stays in the sidebar next to the
     // new-request screen, so there is no 「‹ 一覧」 button.
@@ -1235,7 +1239,7 @@ test("ai staging header tabs switch screens, drive the URL and fit at phone widt
   await page.goBack();
   await expect(page.locator(".composer textarea")).toBeVisible();
   await expect(tabList).toHaveClass(/active/);
-  await expect(page).toHaveURL(/\/ai\/staging\/new\/muse$/);
+  await expect(page).toHaveURL(/\/ai\/staging\/new\/instinct$/);
 
   // The header logo returns to the top = the 翻訳 tab.
   await page.locator(".brand").click();
@@ -1254,8 +1258,8 @@ test("ai staging header tabs switch screens, drive the URL and fit at phone widt
   await expect(page.locator(".translate-input")).toBeVisible();
   await expect(page.locator(".translate-source-select")).toHaveValue("ja");
   await expect(page.locator(".translate-target-select")).toHaveValue("zh");
-  await expect(page.locator(".engine-option", { hasText: "じっくり" })).toHaveClass(/active/);
-  await expect(page).toHaveURL(/\/ai\/staging\/translate\/ja-zh\/muse$/);
+  await expect(page.getByRole("button", { name: "Muse Slack経由・非同期" })).toHaveClass(/active/);
+  await expect(page).toHaveURL(/\/ai\/staging\/translate\/ja-zh\/muse-slack$/);
 });
 
 // Translate history: translations live under the translate screen,

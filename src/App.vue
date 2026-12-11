@@ -193,9 +193,9 @@ const currentStatus = ref('');
 const currentTitle = ref('');
 // 会話のエンジン。既存会話はサーバーの値が正 (currentEngine)、
 // 新規会話は端末に覚えた前回の選択 (newEngine) から始める。
-const currentEngine = ref('Muse');
-const newEngine = ref('Muse');
-try { newEngine.value = loadEnginePref(); } catch { /* 既定の Muse */ }
+const currentEngine = ref('Muse'); // 既存会話用 (サーバー値で上書き)
+const newEngine = ref('instinct');
+try { newEngine.value = loadEnginePref(); } catch { /* 既定の Instinct */ }
 const effectiveEngine = computed(() => (currentId.value ? currentEngine.value : newEngine.value));
 // Groq のモデル選択。チャットと翻訳パネルで共有し、エンジンの
 // 好みと同じく端末に覚える (送信時に保存)。サーバー側の許可
@@ -663,7 +663,8 @@ watch(groqModel, () => {
 // URL の指定が最優先で、無いときは自動の既定 (autoTranslateModel)
 // に倒す。
 function applyTranslateRoute(route) {
-  translateEngine.value = route.engine || 'groq';
+  // 旧URLのメール経由指定は Muse（Slack経由）へ倒す (UIから削除済み)。
+  translateEngine.value = route.engine === 'Muse' ? 'muse-slack' : (route.engine || 'groq');
   translateSource.value = route.from || TRANSLATE_SOURCE_AUTO;
   translateTarget.value = route.to || 'en';
   if (route.model) {
@@ -680,7 +681,7 @@ function applyTranslateRoute(route) {
 // URL の選択状態を新規会話へ反映する。エンジンが無いときは
 // 端末の好み (前回の選択) に倒す。
 function applyNewRoute(route) {
-  newEngine.value = route.engine || loadEnginePref();
+  newEngine.value = route.engine === 'Muse' ? 'muse-slack' : (route.engine || loadEnginePref());
   if (route.model) groqModel.value = route.model;
 }
 
@@ -3141,20 +3142,6 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="engine-option"
-          :class="{ active: translateEngine === 'Muse' }"
-          :aria-pressed="translateEngine === 'Muse'"
-          @click="translateEngine = 'Muse'"
-        >Muse<span class="engine-note">じっくり・メール経由</span></button>
-        <button
-          type="button"
-          class="engine-option"
-          :class="{ active: translateEngine === 'groq' }"
-          :aria-pressed="translateEngine === 'groq'"
-          @click="translateEngine = 'groq'"
-        >Groq<span class="engine-note">即時応答</span></button>
-        <button
-          type="button"
-          class="engine-option"
           :class="{ active: translateEngine === 'instinct' }"
           :aria-pressed="translateEngine === 'instinct'"
           @click="translateEngine = 'instinct'"
@@ -3166,6 +3153,13 @@ onBeforeUnmount(() => {
           :aria-pressed="translateEngine === 'muse-slack'"
           @click="translateEngine = 'muse-slack'"
         >Muse<span class="engine-note">Slack経由・非同期</span></button>
+        <button
+          type="button"
+          class="engine-option"
+          :class="{ active: translateEngine === 'groq' }"
+          :aria-pressed="translateEngine === 'groq'"
+          @click="translateEngine = 'groq'"
+        >Groq<span class="engine-note">即時応答</span></button>
       </div>
       <div v-if="translateEngine === 'groq'" class="model-select-row">
         <label class="model-select-label" for="translate-model-select">モデル</label>
@@ -3454,20 +3448,6 @@ onBeforeUnmount(() => {
         <button
           type="button"
           class="engine-option"
-          :class="{ active: newEngine === 'Muse' }"
-          :aria-pressed="newEngine === 'Muse'"
-          @click="newEngine = 'Muse'"
-        >Muse<span class="engine-note">じっくり・メール経由</span></button>
-        <button
-          type="button"
-          class="engine-option"
-          :class="{ active: newEngine === 'groq' }"
-          :aria-pressed="newEngine === 'groq'"
-          @click="newEngine = 'groq'"
-        >Groq<span class="engine-note">即時応答</span></button>
-        <button
-          type="button"
-          class="engine-option"
           :class="{ active: newEngine === 'instinct' }"
           :aria-pressed="newEngine === 'instinct'"
           @click="newEngine = 'instinct'"
@@ -3479,6 +3459,13 @@ onBeforeUnmount(() => {
           :aria-pressed="newEngine === 'muse-slack'"
           @click="newEngine = 'muse-slack'"
         >Muse<span class="engine-note">Slack経由・作業向き</span></button>
+        <button
+          type="button"
+          class="engine-option"
+          :class="{ active: newEngine === 'groq' }"
+          :aria-pressed="newEngine === 'groq'"
+          @click="newEngine = 'groq'"
+        >Groq<span class="engine-note">即時応答</span></button>
       </div>
       <div v-if="effectiveEngine === 'groq'" class="model-select-row">
         <label class="model-select-label" for="chat-model-select">モデル</label>
