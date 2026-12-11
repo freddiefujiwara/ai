@@ -1507,6 +1507,27 @@ button.ghost.active {
 /* composer (sticky) の直上に乗せる。fixed + bottom は iOS で
    キーボード表示時もレイアウトビューポート基準のままなので、
    見た目の中央に浮いて入力欄・送信ボタンに重なっていた。 */
+.send-pending-pill {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 4;
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--muted);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 5px 12px;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.to-latest.raised {
+  bottom: calc(100% + 44px);
+}
+
 .to-latest {
   position: absolute;
   bottom: calc(100% + 8px);
