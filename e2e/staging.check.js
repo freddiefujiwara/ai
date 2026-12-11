@@ -1196,8 +1196,14 @@ test("ai staging header tabs switch screens, drive the URL and fit at phone widt
   await expect(page.locator(".composer .attach-btn")).toBeVisible();
   await page.locator(".engine-option", { hasText: "Groq" }).click();
   await expect(page.locator(".composer .attach-btn")).toHaveCount(0);
-  await page.locator(".engine-option", { hasText: "Muse" }).click();
+  await page.locator(".engine-option", { hasText: "じっくり" }).click();
   await expect(page.locator(".composer .attach-btn")).toBeVisible();
+  await expect(page).toHaveURL(/\/ai\/staging\/new\/muse$/);
+  // Muse over Slack: its own option, URL segment and attachments.
+  await page.locator(".engine-option", { hasText: "Slack経由・作業向き" }).last().click();
+  await expect(page.locator(".composer .attach-btn")).toBeVisible();
+  await expect(page).toHaveURL(/\/ai\/staging\/new\/muse-slack$/);
+  await page.locator(".engine-option", { hasText: "じっくり" }).click();
   await expect(page).toHaveURL(/\/ai\/staging\/new\/muse$/);
   if ((page.viewportSize()?.width ?? 0) >= 900) {
     // Desktop: two panes. The list stays in the sidebar next to the
@@ -1248,7 +1254,7 @@ test("ai staging header tabs switch screens, drive the URL and fit at phone widt
   await expect(page.locator(".translate-input")).toBeVisible();
   await expect(page.locator(".translate-source-select")).toHaveValue("ja");
   await expect(page.locator(".translate-target-select")).toHaveValue("zh");
-  await expect(page.locator(".engine-option", { hasText: "Muse" })).toHaveClass(/active/);
+  await expect(page.locator(".engine-option", { hasText: "じっくり" })).toHaveClass(/active/);
   await expect(page).toHaveURL(/\/ai\/staging\/translate\/ja-zh\/muse$/);
 });
 
