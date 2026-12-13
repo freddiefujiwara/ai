@@ -69,8 +69,21 @@ export function normalizeRequests(requests) {
 // 手元の楽観表示 (端末の時刻) とサーバーの記録 (サーバーの時刻) は
 // at が数ミリ秒〜数秒ずれるため、同じ回・同じ向き・同じ本文なら
 // 同じ発言として1つにまとめる (後から来た=サーバー側を残す)。
-function messageKey(m) {
+// メッセージの安定キー。ポーリングで同じ内容を取り直しても変わらず、
+// 一覧描画 (:key) と差分の判定にそのまま使える。
+export function messageKey(m) {
   return `${Number(m.round || 1)}|${m.direction === 'in' ? 'in' : 'out'}|${m.text}`;
+}
+
+// 表示に関わる項目がすべて同じか。添付は URL・名前・動画用の
+// fileId/contentType まで見る。
+function sameMessage(a, b) {
+  if (a.round !== b.round || a.direction !== b.direction || a.text !== b.text || a.at !== b.at) return false;
+  const aa = Array.isArray(a.attachments) ? a.attachments : [];
+  const bb = Array.isArray(b.attachments) ? b.attachments : [];
+  if (aa.length !== bb.length) return false;
+  return aa.every((x, i) => x.url === bb[i].url && x.name === bb[i].name
+    && x.fileId === bb[i].fileId && x.contentType === bb[i].contentType);
 }
 
 // 並べ替え用の時刻 (ミリ秒)。解釈できない値は 0。
@@ -100,6 +113,15 @@ export function normalizeAttachments(list) {
 
 export function mergeMessages(existing, incoming) {
   const byKey = new Map();
+  // 内容の変わらないメッセージは既存のオブジェクトをそのまま返す。
+  // ポーリングで同じ一覧を取り直したとき参照が変わらないので、
+  // sameMessages での差し替え抑止と描画キャッシュ (App.vue の
+  // replyHtmlCache) が効き、変化のないポーリングでは再描画が走らない。
+  const previousByKey = new Map();
+  for (const m of existing || []) {
+    if (!m || typeof m.text !== 'string') continue;
+    previousByKey.set(messageKey(m), m);
+  }
   for (const m of [...(existing || []), ...(incoming || [])]) {
     if (!m || typeof m.text !== 'string') continue;
     const entry = {
@@ -110,7 +132,9 @@ export function mergeMessages(existing, incoming) {
     };
     const attachments = normalizeAttachments(m.attachments);
     if (attachments.length) entry.attachments = attachments;
-    byKey.set(messageKey(m), entry);
+    const key = messageKey(m);
+    const previous = previousByKey.get(key);
+    byKey.set(key, previous && sameMessage(previous, entry) ? previous : entry);
   }
   return [...byKey.values()].sort((a, b) => {
     if (a.round !== b.round) return a.round - b.round;
@@ -118,6 +142,19 @@ export function mergeMessages(existing, incoming) {
     const d = atMs(a.at) - atMs(b.at);
     return d !== 0 ? d : String(a.at).localeCompare(String(b.at));
   });
+}
+
+// 2つのメッセージ配列が同じ内容か。mergeMessages が変わった項目だけ
+// 新しいオブジェクトを作る前提で、参照の比較だけで判定する。変化の
+// ないポーリングでは配列を差し替えず、表示の再計算自体を起こさない
+// ために使う。
+export function sameMessages(a, b) {
+  if (a === b) return true;
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
 }
 
 // 会話のタイトルは最初の送信文の1行目 (50字まで)。無ければ日時にする。
