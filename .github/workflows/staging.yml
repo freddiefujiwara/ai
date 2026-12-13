@@ -33,6 +33,11 @@ jobs:
       - name: Inject API secret
         run: sed -i -e 's@<API>@${{ secrets.API }}@g' src/config.js
 
+      # e2e が「プレビューがこのコミットか」を検証できるように、
+      # コミット SHA をビルドへ埋め込む (public/ は dist にコピーされる)。
+      - name: Embed the commit SHA for the e2e freshness gate
+        run: printf '{"commit":"%s"}\n' "${{ github.sha }}" > public/version.json
+
       - name: Build staging variant
         run: npm run build:staging
 
@@ -53,8 +58,13 @@ jobs:
       - uses: actions/checkout@v7
       - name: Install dependencies
         run: npm ci
+      # 固定の sleep では伝播を待ちきれない (Pages 反映は非同期、CDN は
+      # 404 を最大10分キャッシュ)。配信内容がこのコミットになるまで
+      # ポーリングし、上限を超えたら理由を出して fail fast する。
       - name: Wait for the preview to be published
-        run: sleep 60
+        env:
+          EXPECT_COMMIT: ${{ github.sha }}
+        run: node e2e/wait-preview.mjs
       - name: Check the staging preview in a real browser
         env:
           HOME: /root
