@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
+import TranslateHistory from './components/TranslateHistory.vue';
 import { GOOGLE_CLIENT_ID, API_URL } from './config.js';
 import { loadSession, saveSession, clearSession } from './lib/session.js';
 import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, searchRequests, rename, markRead, deleteRequest, uploadImage, uploadVideo } from './lib/api.js';
@@ -17,7 +18,7 @@ import {
 } from './lib/localDb.js';
 import { waitStatus } from './lib/waitStatus.js';
 import { buildMeter } from './lib/meter.js';
-import { normalizeRequests, mergeMessages, sameMessages, messageKey, threadTitle, statusLabel, shouldPoll, formatDateTime, displayTitle, normalizeEngine, engineLabel, isSlackEngine } from './lib/chat.js';
+import { normalizeRequests, mergeMessages, sameMessages, messageKey, threadTitle, shouldPoll, formatDateTime, displayTitle, normalizeEngine, engineLabel, isSlackEngine } from './lib/chat.js';
 import { loadEnginePref, saveEnginePref } from './lib/engine.js';
 import { GROQ_MODELS, loadGroqModelPref, saveGroqModelPref } from './lib/model.js';
 import { threadIdFromPath, listPath, parseRoutePath, parseRouteQuery, buildRouteUrl, parseShareTokenHash } from './lib/route.js';
@@ -31,7 +32,7 @@ import { isAttachableVideo, isVideoAttachment, drivePreviewUrl, videoPreviewUrl,
 import {
   TRANSLATE_LANGS, TRANSLATE_SOURCE_AUTO, detectLang, translateLangLabel,
   buildTranslateRequest, extractOriginalText, isTranslateRequest,
-  parseTranslateRequest, translateSnippet,
+  parseTranslateRequest,
 } from './lib/translate.js';
 
 // スレッド毎URLの土台。本番は "/ai/"、ステージングは
@@ -2347,17 +2348,6 @@ async function loadTranslateHistory() {
   return run;
 }
 
-// 履歴の行に出す言語の組 (例: 英語→日本語)。原文言語が自動判定の
-// 依頼では、原文の文字種からの推定で補う。どちらか欠けたら
-// 分かる分だけを出す。
-function historyLangPair(entry) {
-  const src = entry.source === TRANSLATE_SOURCE_AUTO ? detectLang(entry.original) : entry.source;
-  const parts = [];
-  if (src) parts.push(translateLangLabel(src));
-  if (entry.target) parts.push(translateLangLabel(entry.target));
-  return parts.join('→');
-}
-
 // 履歴の行を選んだとき: その原文と訳文をペインに読み込み、
 // 言語の組も合わせる (再編集・再翻訳できる状態にする)。
 // 会話画面へは遷移しない。
@@ -3227,49 +3217,22 @@ onBeforeUnmount(() => {
           @click="runTranslate"
         >{{ translateStatus === 'pending' ? '翻訳中…' : '翻訳する' }}</button>
       </div>
-      <section class="translate-history" :aria-busy="translateHistoryLoading">
-        <div class="translate-history-head">
-          <h2 class="translate-history-title">翻訳履歴</h2>
-          <button v-if="translateHistory.length > 0 && confirmDeleteAllKind !== 'translate'" class="danger-btn" type="button" @click="askDeleteAll('translate')">全削除</button>
-        </div>
-        <div v-if="confirmDeleteAllKind === 'translate'" class="delete-confirm">
-          <p>翻訳履歴をすべて（{{ translateAllIds.length }}件）削除しますか？メッセージもすべて削除されます。</p>
-          <div class="delete-confirm-actions">
-            <button class="danger-btn" type="button" @click="doDeleteAll('translate')">すべて削除</button>
-            <button class="ghost-btn" type="button" @click="cancelDeleteAll">キャンセル</button>
-          </div>
-        </div>
-        <p v-if="translateHistoryError" class="error">{{ translateHistoryError }}</p>
-        <div v-if="!translateHistoryLoadedOnce && !translateHistoryError" class="meta history-loading" role="status" aria-busy="true">
-          <p class="loading-line"><span class="spinner"></span>読み込んでいます…</p>
-          <div class="skeleton-cards" aria-hidden="true">
-            <div v-for="n in 2" :key="n" class="skeleton-card"><span class="skeleton-bar skeleton-title"></span><span class="skeleton-bar skeleton-short"></span></div>
-          </div>
-        </div>
-        <p v-else-if="translateHistoryLoadedOnce && translateHistory.length === 0" class="meta">まだ翻訳履歴がありません。</p>
-        <ul v-else-if="translateHistory.length > 0" class="translate-history-list" :aria-busy="translateHistoryLoading">
-          <li v-for="h in translateHistory" :key="h.id" class="translate-history-item">
-            <div v-if="confirmDeleteId === h.id" class="delete-confirm">
-              <p>この会話を削除しますか？メッセージもすべて削除されます。</p>
-              <div class="delete-confirm-actions">
-                <button class="danger-btn" type="button" @click="doDelete(h.id)">本当に削除</button>
-                <button class="ghost-btn" type="button" @click="cancelDelete">キャンセル</button>
-              </div>
-            </div>
-            <template v-else>
-              <button type="button" class="translate-history-row" @click="applyHistoryEntry(h)">
-                <span class="th-original">{{ translateSnippet(h.original) }}</span>
-                <span class="th-translated">{{ h.translated ? translateSnippet(h.translated) : statusLabel(h.status) }}</span>
-                <span class="th-meta">
-                  <span v-if="historyLangPair(h)">{{ historyLangPair(h) }}</span>
-                  <span>{{ formatDateTime(h.created_at) }}</span>
-                </span>
-              </button>
-              <button class="danger-btn" type="button" @click="askDeleteFromHistory(h)">削除</button>
-            </template>
-          </li>
-        </ul>
-      </section>
+      <TranslateHistory
+        :entries="translateHistory"
+        :loading="translateHistoryLoading"
+        :loaded-once="translateHistoryLoadedOnce"
+        :error="translateHistoryError"
+        :confirm-delete-all="confirmDeleteAllKind === 'translate'"
+        :delete-all-count="translateAllIds.length"
+        :confirm-delete-id="confirmDeleteId"
+        @pick="applyHistoryEntry"
+        @ask-delete="askDeleteFromHistory"
+        @confirm-delete="doDelete"
+        @cancel-delete="cancelDelete"
+        @ask-delete-all="askDeleteAll('translate')"
+        @confirm-delete-all="doDeleteAll('translate')"
+        @cancel-delete-all="cancelDeleteAll"
+      />
     </template>
 
 
