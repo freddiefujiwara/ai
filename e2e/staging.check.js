@@ -9,6 +9,15 @@ async function openRequests(page) {
   if (await menu.count()) await menu.click();
 }
 
+// 完全ロード (リロード・戻る・深リンクへの直接遷移) の直後に
+// 「アプリが起動した」ことだけを短く確かめる。ホスティング側の
+// 失敗 (空の404ボディ等) ではアプリが無言で起動せず、後続の UI
+// 検証が原因の分からないタイムアウトで落ちる。起動の確認を分けて
+// 環境起因とアプリ起因を区別できるようにする (2026-12-14 の失敗)。
+async function expectAppBooted(page) {
+  await expect(page.locator("#app > *").first()).toBeAttached({ timeout: 5000 });
+}
+
 // ai staging gate: the staging preview must load, show the STAGING
 // banner, and render the sign-in gate without console errors. Login is
 // not performed here (read-only check): with no session the sign-in
@@ -455,6 +464,7 @@ test("ai staging per-thread URLs: open, reload, back and deep link", async ({ pa
 
   // Reload: the same conversation reopens directly from the URL.
   await page.reload();
+  await expectAppBooted(page);
   await expect(page.getByText("route-1 への返信です")).toBeVisible();
   await expect(page.locator(".thread-title")).toHaveText("ルート確認用の会話1");
   await expect(page).toHaveURL(/\/ai\/staging\/route-1\/muse$/);
@@ -462,11 +472,13 @@ test("ai staging per-thread URLs: open, reload, back and deep link", async ({ pa
   // Browser back: returns to the new-request path and popstate
   // restores that screen (the list is only in the drawer).
   await page.goBack();
+  await expectAppBooted(page);
   await expect(page).toHaveURL(/\/ai\/staging\/new\/instinct$/);
   await expect(page.locator(".composer textarea")).toBeVisible();
 
   // Deep link: visiting a thread URL directly opens that thread.
   await page.goto("/ai/staging/route-2");
+  await expectAppBooted(page);
   await expect(page.getByText("route-2 への返信です")).toBeVisible();
   await expect(page.locator(".thread-title")).toHaveText("ルート確認用の会話2");
 });
@@ -549,6 +561,7 @@ test("ai staging list auto-refresh flags unread replies until opened", async ({ 
   await page.locator(".request-item").first().locator(".request-row").click();
   await expect(page.getByText("自動更新で届いた返信です")).toBeVisible();
   await page.goBack();
+  await expectAppBooted(page);
   await expect(page.locator(".req-title", { hasText: "自動更新確認用の会話" })).toBeVisible();
   await expect(page.locator(".unread-dot")).toHaveCount(0);
   await expect(page.locator(".unread-pill")).toHaveCount(0);
@@ -1237,6 +1250,7 @@ test("ai staging header tabs switch screens, drive the URL and fit at phone widt
 
   // Browser back returns to the new-request screen (popstate restores the view).
   await page.goBack();
+  await expectAppBooted(page);
   await expect(page.locator(".composer textarea")).toBeVisible();
   await expect(tabList).toHaveClass(/active/);
   await expect(page).toHaveURL(/\/ai\/staging\/new\/instinct$/);
@@ -1255,6 +1269,7 @@ test("ai staging header tabs switch screens, drive the URL and fit at phone widt
   // engine segment is read as Muse and the URL is rewritten
   // to the current /muse spelling.
   await page.goto("/ai/staging/translate/ja-zh/claude");
+  await expectAppBooted(page);
   await expect(page.locator(".translate-input")).toBeVisible();
   await expect(page.locator(".translate-source-select")).toHaveValue("ja");
   await expect(page.locator(".translate-target-select")).toHaveValue("zh");
@@ -1608,6 +1623,7 @@ test("ai staging temporary access link: exchange, hash removal and issuing", asy
 
   const resp = await page.goto("/ai/staging/#share=dummy-share-token");
   expect(resp.status()).toBe(200);
+  await expectAppBooted(page);
   await expect(page.locator(".translate-input")).toBeVisible();
   await expect(page).toHaveURL(/\/ai\/staging\/translate\/auto-en\/groq\/120b$/);
   expect(sent.some((s) => s.action === "shareLogin" && s.body && s.body.shareToken === "dummy-share-token")).toBeTruthy();
@@ -1657,6 +1673,7 @@ test("ai staging temporary access link: invalid link falls back to sign-in", asy
 
   const resp = await page.goto("/ai/staging/#share=dummy-expired-token");
   expect(resp.status()).toBe(200);
+  await expectAppBooted(page);
   await expect(page.getByText("Googleログインが必要です。許可されたアカウントでサインインしてください。")).toBeVisible();
   await expect(page.getByText("この一時アクセスリンクは無効か、期限切れです。発行者に新しいリンクを依頼してください。")).toBeVisible();
   await expect(page).toHaveURL(/\/ai\/staging\/$/);
@@ -1690,6 +1707,7 @@ test("ai staging phone drawer: ☰ opens the list, closes by backdrop, ✕, Esc 
   });
 
   await page.goto("/ai/staging/new/muse");
+  await expectAppBooted(page);
   await expect(page.locator(".composer textarea")).toBeVisible();
   await expect(page.getByRole("button", { name: "‹ 一覧" })).toHaveCount(0);
   const menu = page.locator(".nav-menu");
@@ -1911,8 +1929,11 @@ test("ai staging local-first: reload shows stored thread and list without waitin
   // 2回目: サーバーが応答しない状態で会話URLをリロードする。
   holdServer = true;
   await page.reload();
+  await expectAppBooted(page);
   // 翻訳画面を挟まず、保存済みの会話が (読み込み表示なしで) 出る。
-  await expect(page.getByText("保存確認の返信です")).toBeVisible({ timeout: 5000 });
+  // 404 リダイレクト + JS 起動 + IndexedDB 復元の直列なので、
+  // 冷えた CDN 経由でも足りるだけの待ちを取る。
+  await expect(page.getByText("保存確認の返信です")).toBeVisible({ timeout: 15000 });
   await expect(page.locator(".translate-head")).toHaveCount(0);
   await expect(page.locator(".thread-loading")).toHaveCount(0);
   await expect(page).toHaveURL(/\/ai\/staging\/lf-1\/muse$/);
