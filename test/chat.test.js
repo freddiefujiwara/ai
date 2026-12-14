@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { normalizeRequests, mergeMessages, threadTitle, shouldPoll, formatDateTime, statusLabel, displayTitle, normalizeEngine, engineLabel, isSlackEngine } from '../src/lib/chat.js';
+import { normalizeRequests, mergeMessages, sameMessages, messageKey, threadTitle, shouldPoll, formatDateTime, statusLabel, displayTitle, normalizeEngine, engineLabel, isSlackEngine } from '../src/lib/chat.js';
 
 describe('normalizeRequests', () => {
   it('drops junk and duplicate ids, keeps order', () => {
@@ -160,5 +160,70 @@ describe('mergeMessages duplicates and ordering', () => {
       { round: 1, direction: 'in', text: 'a', at: '2026-12-10T07:00:00.100Z' },
     ]);
     expect(merged.map((m) => m.text)).toEqual(['a', 'b']);
+  });
+});
+
+describe('mergeMessages identity and sameMessages', () => {
+  it('keeps object references for unchanged messages across polls', () => {
+    const first = mergeMessages([], [
+      { round: 1, direction: 'out', text: 'hello', at: '2026-12-14T07:00:00.000Z' },
+      { round: 1, direction: 'in', text: 'hi there', at: '2026-12-14T07:00:10.000Z' },
+    ]);
+    const second = mergeMessages(first, [
+      { round: 1, direction: 'out', text: 'hello', at: '2026-12-14T07:00:00.000Z' },
+      { round: 1, direction: 'in', text: 'hi there', at: '2026-12-14T07:00:10.000Z' },
+    ]);
+    expect(sameMessages(first, second)).toBe(true);
+    expect(second[0]).toBe(first[0]);
+    expect(second[1]).toBe(first[1]);
+  });
+
+  it('reuses unchanged entries while replacing only what changed', () => {
+    const first = mergeMessages([], [
+      { round: 1, direction: 'out', text: 'hello', at: '2026-12-14T07:00:00.000Z' },
+      { round: 1, direction: 'in', text: 'draft reply', at: '2026-12-14T07:00:10.000Z' },
+    ]);
+    const second = mergeMessages(first, [
+      { round: 1, direction: 'out', text: 'hello', at: '2026-12-14T07:00:00.000Z' },
+      { round: 1, direction: 'in', text: 'draft reply', at: '2026-12-14T07:00:12.000Z' },
+      { round: 1, direction: 'in', text: 'another reply', at: '2026-12-14T07:00:20.000Z' },
+    ]);
+    expect(sameMessages(first, second)).toBe(false);
+    // 変わったのは at が更新された返信だけ。送信文は同じ参照のまま。
+    expect(second[0]).toBe(first[0]);
+    expect(second[1]).not.toBe(first[1]);
+    expect(second[1].at).toBe('2026-12-14T07:00:12.000Z');
+    expect(second).toHaveLength(3);
+  });
+
+  it('treats attachment changes as changes', () => {
+    const base = { round: 1, direction: 'in', text: 'see this', at: '2026-12-14T07:00:10.000Z' };
+    const first = mergeMessages([], [{ ...base, attachments: [{ name: 'a.png', url: 'https://example.invalid/a' }] }]);
+    const same = mergeMessages(first, [{ ...base, attachments: [{ name: 'a.png', url: 'https://example.invalid/a' }] }]);
+    expect(same[0]).toBe(first[0]);
+    const changed = mergeMessages(first, [{ ...base, attachments: [{ name: 'b.png', url: 'https://example.invalid/b' }] }]);
+    expect(changed[0]).not.toBe(first[0]);
+  });
+});
+
+describe('sameMessages', () => {
+  it('compares by item identity', () => {
+    const m = { round: 1, direction: 'out', text: 'a', at: '' };
+    expect(sameMessages([m], [m])).toBe(true);
+    expect(sameMessages([m], [{ ...m }])).toBe(false);
+    expect(sameMessages([], [])).toBe(true);
+    expect(sameMessages([m], [])).toBe(false);
+    expect(sameMessages(null, [])).toBe(false);
+  });
+});
+
+describe('messageKey', () => {
+  it('is stable for the same content and differs by direction and text', () => {
+    const a = { round: 2, direction: 'in', text: 'hi' };
+    const b = { round: 2, direction: 'in', text: 'hi' };
+    expect(messageKey(a)).toBe(messageKey(b));
+    expect(messageKey(a)).not.toBe(messageKey({ ...a, direction: 'out' }));
+    expect(messageKey(a)).not.toBe(messageKey({ ...a, text: 'bye' }));
+    expect(messageKey(a)).not.toBe(messageKey({ ...a, round: 3 }));
   });
 });

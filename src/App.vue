@@ -17,7 +17,7 @@ import {
 } from './lib/localDb.js';
 import { waitStatus } from './lib/waitStatus.js';
 import { buildMeter } from './lib/meter.js';
-import { normalizeRequests, mergeMessages, threadTitle, statusLabel, shouldPoll, formatDateTime, displayTitle, normalizeEngine, engineLabel, isSlackEngine } from './lib/chat.js';
+import { normalizeRequests, mergeMessages, sameMessages, messageKey, threadTitle, statusLabel, shouldPoll, formatDateTime, displayTitle, normalizeEngine, engineLabel, isSlackEngine } from './lib/chat.js';
 import { loadEnginePref, saveEnginePref } from './lib/engine.js';
 import { GROQ_MODELS, loadGroqModelPref, saveGroqModelPref } from './lib/model.js';
 import { threadIdFromPath, listPath, parseRoutePath, parseRouteQuery, buildRouteUrl, parseShareTokenHash } from './lib/route.js';
@@ -1073,14 +1073,30 @@ const threadMeter = computed(() => buildMeter({
   startedAt: currentRequest.value?.created_at || '',
   now: nowMs.value,
 }));
+// 返信の Markdown 描画 (marked + DOMPurify) は重いので、メッセージ
+// ごとに一度だけ行う。mergeMessages が内容の変わらないメッセージの
+// オブジェクトを使い回すため、ポーリングのたびの再計算でも変わって
+// いない返信の描画はやり直さない。
+const replyHtmlCache = new WeakMap();
+function renderReplyHtml(m) {
+  let html = replyHtmlCache.get(m);
+  if (html === undefined) {
+    html = renderMarkdown(m.text);
+    replyHtmlCache.set(m, html);
+  }
+  return html;
+}
 // 返信 (受信側) だけ Markdown として描くための HTML を用意する。
 // 送信文は従来どおりプレーンテキストのまま (html は null) で、
 // 翻訳依頼の送信文は指示を取り除いて原文だけを表示する。
+// key は index ではなくメッセージの安定キー。位置で紐付けると
+// ポーリングのたびに全行を描き直すため、内容で紐付ける。
 const displayMessages = computed(() =>
   withDateSeparators(messages.value.map((m) => ({
     ...m,
+    key: messageKey(m),
     text: m.direction === 'out' ? extractOriginalText(m.text) : m.text,
-    html: m.direction === 'in' ? renderMarkdown(m.text) : null,
+    html: m.direction === 'in' ? renderReplyHtml(m) : null,
   }))),
 );
 
@@ -2084,9 +2100,13 @@ async function refreshThread({ replace = false, fast = false } = {}) {
     currentStatus.value = data.status;
     if (typeof data.engine === 'string') currentEngine.value = normalizeEngine(data.engine);
     if (typeof data.title === 'string') currentTitle.value = data.title;
-    messages.value = replace
+    const merged = replace
       ? mergeMessages([], data.messages)
       : mergeMessages(messages.value, data.messages);
+    // 内容が変わっていなければ配列を差し替えない。変化のない
+    // ポーリングで表示全体 (Markdown 描画を含む) の再計算が
+    // 走るのを防ぐ。
+    if (!sameMessages(messages.value, merged)) messages.value = merged;
     // 開いている会話の返信は見た扱いにする (詳細側のポーリングで
     // 届いた返信も、一覧へ戻ったときに未読にならないように)。見た
     // 最新の返信の msg_id も記録し、同じラウンドに後から届いた返信を
@@ -3404,7 +3424,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div v-else class="messages">
-        <template v-for="(m, i) in displayMessages" :key="i">
+        <template v-for="(m, i) in displayMessages" :key="m.key">
         <div v-if="m.sep" class="date-sep" role="separator"><span>{{ m.sep }}</span></div>
         <div class="bubble" :class="m.direction">
           <div v-if="m.html !== null" class="md-body" v-html="m.html"></div>
