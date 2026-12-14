@@ -43,6 +43,111 @@ test("ai staging page loads with banner and sign-in gate", async ({ page }) => {
   expect(errors).toEqual([]);
 });
 
+// All ai-gas requests stay in the browser fixture. In particular, clicking
+// Send never contacts Google Apps Script or sends a message to Instinct.
+test("ai staging chat: send, server acceptance and polled reply", async ({ page }) => {
+  const id = "e2e-send-1";
+  const prompt = "送信から返信表示までの確認";
+  const reply = "自動更新で表示されたテスト返信";
+  const at = "2026-11-25T03:00:00.000Z";
+  const path = new RegExp(`/ai/staging/${id}/instinct$`);
+  let accept;
+  const acceptance = new Promise((resolve) => { accept = resolve; });
+  let request;
+  let replyReady = false;
+  let pendingReads = 0;
+  const sends = [];
+
+  // The seeded test session needs neither Google Sign-In nor external fonts.
+  await page.route(/^https:\/\/(?:accounts\.google\.com|fonts\.googleapis\.com|fonts\.gstatic\.com)\//, (route) => route.abort());
+  await page.clock.install({ time: new Date(at) });
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      "ai:session:v1:staging",
+      JSON.stringify({ token: "e2e-dummy-session", role: "owner", expiresAt: "2999-01-01T00:00:00.000Z" }),
+    );
+  });
+  await page.route(/script\.google\.com\/macros\//, async (route) => {
+    const req = route.request();
+    const params = new URL(req.url()).searchParams;
+    const body = req.method() === "POST" ? req.postDataJSON() : null;
+    const action = body?.action ?? params.get("action");
+    const json = (payload) => route.fulfill({ json: payload });
+
+    if (action === "ask") {
+      sends.push(body);
+      await acceptance;
+      request = {
+        id, engine: body.engine, status: "pending", round: 1,
+        created_at: at, last_activity_at: at, title: "送信テスト", preview: body.prompt,
+      };
+      return json({ ok: true, id, engine: request.engine, status: "pending", round: 1 });
+    }
+    if (action === "list") {
+      return json({ ok: true, requests: request && !params.has("kind") ? [request] : [] });
+    }
+    if (action === "result" && request && params.get("id") === id) {
+      const messages = [{ round: 1, direction: "out", text: request.preview, at }];
+      if (replyReady) {
+        messages.push({
+          round: 1, direction: "in", text: reply,
+          at: "2026-11-25T03:00:05.000Z", msg_id: "e2e-reply-1",
+        });
+      } else {
+        pendingReads += 1;
+      }
+      return json({ ok: true, ...request, status: replyReady ? "replied" : "pending", messages });
+    }
+    if (action === "mark_read" && body?.id === id) return json({ ok: true, id });
+    return json({ ok: false, error: "unexpected fixture request" });
+  });
+
+  await page.goto("/ai/staging/");
+  await page.getByRole("tab", { name: "依頼" }).click();
+  await expect(page).toHaveURL(/\/ai\/staging\/new\/instinct$/);
+  const sent = page.locator(".messages .bubble.out");
+  const received = page.locator(".messages .bubble.in");
+  const delivery = page.getByText("サーバーの受け付けをまだ確認できていません。", { exact: true });
+  const chip = page.locator(".thread-status");
+
+  try {
+    await page.locator(".composer textarea").fill(prompt);
+    await page.locator(".composer button[type=submit]").click();
+    await expect(sent).toContainText(prompt);
+    await expect(delivery).toBeVisible();
+    await expect(received).toHaveCount(0);
+    await expect.poll(() => sends).toEqual([
+      { action: "ask", engine: "instinct", prompt, sessionToken: "e2e-dummy-session" },
+    ]);
+  } finally {
+    accept();
+  }
+
+  await expect(page).toHaveURL(path);
+  await expect(delivery).toBeHidden();
+  await expect(chip).toHaveText("送信済み");
+  await expect.poll(() => pendingReads).toBeGreaterThan(0);
+  await expect(received).toHaveCount(0);
+
+  replyReady = true;
+  await page.clock.runFor(6_000);
+  await expect(received.locator(".md-body")).toHaveText(reply);
+  await expect(chip).toHaveText("返信あり");
+  await expect(sent).toHaveCount(1);
+
+  const reloadedResult = page.waitForResponse((response) => {
+    const params = new URL(response.url()).searchParams;
+    return response.ok() && params.get("action") === "result" && params.get("id") === id;
+  });
+  await page.reload();
+  await reloadedResult;
+  await expectAppBooted(page);
+  await expect(page).toHaveURL(path);
+  await expect(received.locator(".md-body")).toHaveText(reply);
+  await expect(sent).toHaveCount(1);
+  expect(sends).toHaveLength(1);
+});
+
 // Logged-in flows cannot use a real Google sign-in in CI, so this test
 // seeds a dummy session in localStorage (staging key) and mocks every
 // ai-gas /exec call with page.route. The API URL is baked in at build
