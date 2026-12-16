@@ -1569,7 +1569,9 @@ test("ai staging translate history: inline delete confirmation removes the entry
 
 // Delete-all: both the chat list and the translate history carry a
 // 全削除 button with the same two-step inline confirmation. Each
-// one deletes only its own kind, one delete request per conversation.
+// one deletes only its own kind, via one server-side delete_all
+// request (the list is capped at 20 rows per kind, so per-id
+// deletes could never reach older rows).
 test("ai staging delete-all: clears each kind from its own screen only", async ({ page }) => {
   const prompt = "【翻訳依頼】次の日本語の文章を英語に翻訳してください。訳文のみを返してください。\n\n全削除する翻訳です。";
   const state = {
@@ -1640,6 +1642,12 @@ test("ai staging delete-all: clears each kind from its own screen only", async (
       state.translates = state.translates.filter((x) => x.id !== body.id);
       return json({ ok: true, id: body.id });
     }
+    if (action === "delete_all") {
+      const key = body.kind === "translate" ? "translates" : "chats";
+      const deleted = state[key].length;
+      state[key] = [];
+      return json({ ok: true, kind: body.kind, deleted });
+    }
     return json({ ok: false, error: "unknown action" });
   });
 
@@ -1656,7 +1664,7 @@ test("ai staging delete-all: clears each kind from its own screen only", async (
   await expect(history.locator(".delete-confirm")).toContainText("翻訳履歴をすべて（1件）削除しますか");
   await history.locator(".delete-confirm").getByRole("button", { name: "キャンセル" }).click();
   await expect(history.locator(".delete-confirm")).toHaveCount(0);
-  expect(sent.some((s) => s.action === "delete")).toBeFalsy();
+  expect(sent.some((s) => s.action === "delete" || s.action === "delete_all")).toBeFalsy();
 
   await history.getByRole("button", { name: "全削除", exact: true }).click();
   await history
@@ -1665,14 +1673,16 @@ test("ai staging delete-all: clears each kind from its own screen only", async (
     .click();
   await expect(page.locator(".translate-history-item")).toHaveCount(0);
   await expect(history).toContainText("まだ翻訳履歴がありません");
-  expect(sent.some((s) => s.action === "delete" && s.body && s.body.id === "hist-all-1")).toBeTruthy();
-  expect(sent.filter((s) => s.action === "delete")).toHaveLength(1);
+  // One server-side delete_all for the translate kind, no per-id deletes.
+  expect(sent.filter((s) => s.action === "delete_all")).toHaveLength(1);
+  expect(sent.some((s) => s.action === "delete_all" && s.body && s.body.kind === "translate")).toBeTruthy();
+  expect(sent.some((s) => s.action === "delete")).toBeFalsy();
 
   // The chat list is untouched by the translate delete-all.
   await openRequests(page);
   await expect(page.locator(".request-item")).toHaveCount(2);
 
-  // Chat delete-all: one delete per conversation, then the empty state.
+  // Chat delete-all: one delete_all for the chat kind, then the empty state.
   // Desktop (two-pane) keeps 全削除 inside the sidebar's ⋯ menu.
   if (await page.locator(".list-menu summary").count()) await page.locator(".list-menu summary").click();
   await page.locator(".list-actions").getByRole("button", { name: "全削除", exact: true }).click();
@@ -1683,11 +1693,12 @@ test("ai staging delete-all: clears each kind from its own screen only", async (
     .click();
   await expect(page.locator(".request-item")).toHaveCount(0);
   await expect(page.getByText("まだ会話がありません")).toBeVisible();
-  // The server deletes run in the background one by one, after the
-  // screen is already empty: wait for all of them to arrive.
+  // The server-side delete_all goes out after the screen is already
+  // empty: wait for it to arrive.
   await expect
-    .poll(() => sent.filter((s) => s.action === "delete").map((s) => s.body.id).sort())
-    .toEqual(["chat-all-1", "chat-all-2", "hist-all-1"]);
+    .poll(() => sent.filter((s) => s.action === "delete_all").map((s) => s.body.kind).sort())
+    .toEqual(["chat", "translate"]);
+  expect(sent.some((s) => s.action === "delete")).toBeFalsy();
 });
 
 // Temporary access link (#share=<token>, same form as the other
