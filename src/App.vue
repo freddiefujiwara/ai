@@ -2933,8 +2933,8 @@ async function flushDeletes() {
         deleteAttempts.set(id, n);
         if (n >= DELETE_MAX_ATTEMPTS) {
           // 削除できなかった。グレーアウトを解除して (個別削除の行は
-          // 残っている) 知らせる。全削除の代替経路で墓標に載って
-          // いる分は外して一覧に戻す。
+          // 残っている) 知らせる。墓標に載っている分は外して一覧に
+          // 戻す。
           finishDelete(id);
           deletedIds.value = new Set([...deletedIds.value].filter((x) => x !== id));
           deletedHistoryIds.value = new Set([...deletedHistoryIds.value].filter((x) => x !== id));
@@ -2973,12 +2973,14 @@ async function doDelete(id) {
 }
 
 // 全削除: 対象の種別 (一覧の通常会話=chat / 翻訳履歴の翻訳=
-// translate) の会話をすべて削除する。サーバー側の一括削除
+// translate) の会話をすべて削除する。個別削除と同じく、確定直後は
+// 対象行をまとめて「削除中」(グレーアウト・操作無効) にし、行が
+// 消えるのはサーバーが削除を受け付けてから。サーバー側の一括削除
 // (delete_all) を1回呼ぶ: 一覧の応答は種別ごと最新20件までなので、
 // 1件ずつの削除では21件目以降がサーバーに残り、次回読み込みで
-// 復活してしまう。画面からは先に消し (単体削除と同じ楽観更新)、
-// delete_all 未対応の旧バックエンドなどで失敗したときだけ、
-// 既知のIDを従来どおり1件ずつ裏で消す。
+// 復活してしまう。delete_all 未対応の旧バックエンドなどで失敗した
+// ときだけ、グレーアウトのまま1件ずつの削除に切り替える (削除が
+// 受け付けられた行から消える)。
 async function doDeleteAll(kind) {
   if (!session.value) return;
   const ids = kind === 'translate'
@@ -2988,21 +2990,35 @@ async function doDeleteAll(kind) {
   if (ids.length === 0) return;
   listError.value = '';
   translateHistoryError.value = '';
+  const serverIds = [];
   for (const id of ids) {
     if (isTempId(id)) {
-      // まだサーバーに無い仮会話: 未送信キューごと手元から落とすだけ。
+      // まだサーバーに無い仮会話: 未送信キューごと手元から落とすだけ
+      // (サーバーの削除を待たないのでグレーアウトの対象外)。
       outboxEntries.value = outboxEntries.value.filter((j) => j && (j.tempId || j.id) !== id);
       persistOutbox();
+      applyDeletedLocally(id);
+    } else {
+      serverIds.push(id);
     }
-    applyDeletedLocally(id);
+  }
+  // 対象行をまとめてグレーアウト (「削除中」・操作無効) にする。
+  // 開いている会話が対象なら一覧へ戻し、そこで行の状態を見せる。
+  for (const id of serverIds) enqueueDelete(id);
+  if (currentId.value && serverIds.includes(currentId.value)) {
+    markDeletingLocally(currentId.value);
   }
   try {
     await deleteAllRequests(session.value.token, kind);
+    // サーバーが一括削除を受け付けた: グレーアウトしていた行を消す。
+    for (const id of serverIds) {
+      finishDelete(id);
+      applyDeletedLocally(id);
+    }
   } catch (e) {
     if (handleAuthFailure(e)) return;
-    for (const id of ids) {
-      if (!isTempId(id)) enqueueDelete(id);
-    }
+    // delete_all 未対応の旧バックエンドなど: グレーアウトのまま
+    // 既知のIDを従来どおり1件ずつ裏で消す。
     void flushDeletes();
   }
 }
