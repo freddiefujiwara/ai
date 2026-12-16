@@ -13,7 +13,7 @@ vi.mock('../src/lib/api.js', () => ({
   exchangeSession: vi.fn(), shareLogin: vi.fn(), issueShareLink: vi.fn(),
   ask: vi.fn(), answer: vi.fn(), result: vi.fn(), listRequests: vi.fn(),
   rename: vi.fn(), markRead: vi.fn().mockResolvedValue({ ok: true }),
-  deleteRequest: vi.fn(), uploadImage: vi.fn(), uploadVideo: vi.fn(),
+  deleteRequest: vi.fn(), deleteAllRequests: vi.fn(), uploadImage: vi.fn(), uploadVideo: vi.fn(),
 }));
 
 const db = vi.hoisted(() => ({

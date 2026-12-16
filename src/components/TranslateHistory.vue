@@ -8,7 +8,7 @@ defineProps({
   loadedOnce: Boolean,
   error: String,
   confirmDeleteAll: Boolean,
-  deleteAllCount: Number,
+  deleteAllCountLabel: String,
   confirmDeleteId: String,
 });
 
@@ -36,7 +36,7 @@ function historyLangPair(entry) {
       <button v-if="entries.length > 0 && !confirmDeleteAll" class="danger-btn" type="button" @click="emit('ask-delete-all')">全削除</button>
     </div>
     <div v-if="confirmDeleteAll" class="delete-confirm">
-      <p>翻訳履歴をすべて（{{ deleteAllCount }}件）削除しますか？メッセージもすべて削除されます。</p>
+      <p>翻訳履歴をすべて（{{ deleteAllCountLabel }}）削除しますか？メッセージもすべて削除されます。</p>
       <div class="delete-confirm-actions">
         <button class="danger-btn" type="button" @click="emit('confirm-delete-all')">すべて削除</button>
         <button class="ghost-btn" type="button" @click="emit('cancel-delete-all')">キャンセル</button>

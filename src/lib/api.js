@@ -181,6 +181,17 @@ export function deleteRequest(sessionToken, id, opts) {
   return postJson({ action: 'delete', sessionToken, id }, opts);
 }
 
+// 種別ごとの一括削除 (サーバー側で該当種別の全会話を消す)。
+// -> { ok, kind, deleted }
+// 一覧の応答は種別ごと最新20件までなので、1件ずつの「全削除」では
+// 21件目以降がサーバーに残り、次回読み込みで復活してしまう。
+// ai-gas の delete_all アクションが必要 (未対応の旧バックエンドでは
+// 'unknown action' で失敗するので、呼び側は従来の1件ずつ削除に
+// フォールバックする)。
+export function deleteAllRequests(sessionToken, kind, opts) {
+  return postJson({ action: 'delete_all', sessionToken, kind }, opts);
+}
+
 // 会話の状態とメッセージ一覧。-> { ok, id, status, round, messages }
 // opts.collect=false は「Slack の返信取り込みを待たずに保存済みの
 // 内容だけ返す」速い読み出し (開いた直後の表示用)。旧バックエンドは

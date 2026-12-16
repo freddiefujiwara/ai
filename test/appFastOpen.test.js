@@ -10,7 +10,7 @@ vi.mock('../src/lib/api.js', () => ({
   result: vi.fn(),
   listRequests: vi.fn(),
   rename: vi.fn(), markRead: vi.fn().mockResolvedValue({ ok: true }),
-  deleteRequest: vi.fn(),
+  deleteRequest: vi.fn(), deleteAllRequests: vi.fn(),
 }));
 
 import App from '../src/App.vue';
