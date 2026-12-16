@@ -701,7 +701,13 @@ test("ai staging thread header refresh and reply attachments", async ({ page }) 
       JSON.stringify({ token: "e2e-dummy-session", role: "owner", expiresAt: "2999-01-01T00:00:00.000Z" }),
     );
     if (localStorage.getItem("ai:seen:v1:staging") === null) {
-      localStorage.setItem("ai:seen:v1:staging", "{}");
+      // This fixture conversation is already seen: the test counts the
+      // open/refresh result() calls, and an unread reply would trigger
+      // the unread-reply prefetch and add one more.
+      localStorage.setItem(
+        "ai:seen:v1:staging",
+        JSON.stringify({ "attach-1": { repliedRound: 1 } }),
+      );
     }
   });
   await page.route("https://example.com/**", async (route) => {
