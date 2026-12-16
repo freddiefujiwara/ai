@@ -14,7 +14,7 @@ vi.mock('../src/lib/api.js', () => ({
   result: vi.fn(),
   listRequests: vi.fn(async () => ({ ok: true, requests: [] })),
   rename: vi.fn(),
-  deleteRequest: vi.fn(),
+  deleteRequest: vi.fn(), deleteAllRequests: vi.fn(),
 }));
 
 vi.mock('../src/lib/versionCheck.js', () => ({

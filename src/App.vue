@@ -3,7 +3,7 @@ import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue'
 import TranslateHistory from './components/TranslateHistory.vue';
 import { GOOGLE_CLIENT_ID, API_URL } from './config.js';
 import { loadSession, saveSession, clearSession } from './lib/session.js';
-import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, searchRequests, rename, markRead, deleteRequest, uploadImage, uploadVideo } from './lib/api.js';
+import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, searchRequests, rename, markRead, deleteRequest, deleteAllRequests, uploadImage, uploadVideo } from './lib/api.js';
 import { createGroqDirectClient } from './lib/groq-direct.js';
 import { withDateSeparators } from './lib/dateSep.js';
 import { tabTitle } from './lib/tabTitle.js';
@@ -280,9 +280,10 @@ const translateHistoryError = ref('');
 // 翻訳が復活しないようにする。サーバーの履歴一覧から消えたことが
 // 確認できたIDは、その時点で墓標を外す。
 const deletedHistoryIds = ref(new Set());
-// 翻訳履歴の全削除の対象ID。履歴の表示行は最大20件に絞るため、
-// 表示行ではなく、読み込み時点で種別が翻訳だった全IDを対象に
-// するために保持する (一覧側の対象は requests の全件を使う)。
+// 翻訳履歴の全削除で画面から落とす対象ID。履歴の表示行は最大20件に
+// 絞るため、読み込み時点で種別が翻訳だった全IDを保持する (一覧側の
+// 対象は requests の全件を使う)。サーバー側の削除は delete_all が
+// 種別ごと全件を消すので、ここは画面の楽観更新と確認件数の表示用。
 const translateAllIds = ref([]);
 let translateHistoryInFlight = null;
 const TRANSLATE_HISTORY_LIMIT = 20;
@@ -2299,8 +2300,9 @@ async function loadTranslateHistory() {
         deletedHistoryIds.value = new Set([...deletedHistoryIds.value].filter((id) => serverIds.has(id)));
         visible = server.filter((r) => !deletedHistoryIds.value.has(r.id));
       }
-      // 全削除の対象は、表示行 (最大20件) ではなく翻訳の全件。
-      // 一時的に空・部分的な一覧が返っても、既知の対象を落とさない
+      // 全削除で画面から落とす対象は、表示行 (最大20件) ではなく
+      // 読み込み済みの翻訳の全件。一時的に空・部分的な一覧が返っても、
+      // 既知の対象を落とさない
       // (削除済みは墓標で除く。再読み込みでサーバーと再同期する)。
       translateAllIds.value = [...new Set([
         ...translateAllIds.value,
@@ -2951,8 +2953,12 @@ async function doDelete(id) {
 }
 
 // 全削除: 対象の種別 (一覧の通常会話=chat / 翻訳履歴の翻訳=
-// translate) の会話を、まとめて画面から落として削除キューへ入れる。
-// サーバーへの削除は裏で1件ずつ送る。
+// translate) の会話をすべて削除する。サーバー側の一括削除
+// (delete_all) を1回呼ぶ: 一覧の応答は種別ごと最新20件までなので、
+// 1件ずつの削除では21件目以降がサーバーに残り、次回読み込みで
+// 復活してしまう。画面からは先に消し (単体削除と同じ楽観更新)、
+// delete_all 未対応の旧バックエンドなどで失敗したときだけ、
+// 既知のIDを従来どおり1件ずつ裏で消す。
 async function doDeleteAll(kind) {
   if (!session.value) return;
   const ids = kind === 'translate'
@@ -2964,14 +2970,30 @@ async function doDeleteAll(kind) {
   translateHistoryError.value = '';
   for (const id of ids) {
     if (isTempId(id)) {
+      // まだサーバーに無い仮会話: 未送信キューごと手元から落とすだけ。
       outboxEntries.value = outboxEntries.value.filter((j) => j && (j.tempId || j.id) !== id);
       persistOutbox();
-    } else {
-      enqueueDelete(id);
     }
     applyDeletedLocally(id);
   }
-  void flushDeletes();
+  try {
+    await deleteAllRequests(session.value.token, kind);
+  } catch (e) {
+    if (handleAuthFailure(e)) return;
+    for (const id of ids) {
+      if (!isTempId(id)) enqueueDelete(id);
+    }
+    void flushDeletes();
+  }
+}
+
+// 全削除の確認に出す件数。サーバーの一覧応答は種別ごと最新20件
+// までなので、20件に達しているときは実件数がさらに多い可能性が
+// ある。分からないのに「20件」と断言せず「20件以上」と出す。
+const SERVER_LIST_LIMIT = 20;
+function deleteAllCountLabel(kind) {
+  const n = kind === 'translate' ? translateAllIds.value.length : requests.value.length;
+  return n >= SERVER_LIST_LIMIT ? `${SERVER_LIST_LIMIT}件以上` : `${n}件`;
 }
 
 // 読み込めなかった添付画像はリンクごと隠す。壊れた画像アイコンを
@@ -3223,7 +3245,7 @@ onBeforeUnmount(() => {
         :loaded-once="translateHistoryLoadedOnce"
         :error="translateHistoryError"
         :confirm-delete-all="confirmDeleteAllKind === 'translate'"
-        :delete-all-count="translateAllIds.length"
+        :delete-all-count-label="deleteAllCountLabel('translate')"
         :confirm-delete-id="confirmDeleteId"
         @pick="applyHistoryEntry"
         @ask-delete="askDeleteFromHistory"
@@ -3273,7 +3295,7 @@ onBeforeUnmount(() => {
       <input v-if="requests.length > 0" v-model="listQuery" class="list-search" type="search" placeholder="依頼を検索" aria-label="依頼を検索" />
       <div v-if="requests.length > 0" class="list-actions">
         <div v-if="confirmDeleteAllKind === 'chat'" class="delete-confirm">
-          <p>すべての会話（{{ requests.length }}件）を削除しますか？メッセージもすべて削除されます。</p>
+          <p>すべての会話（{{ deleteAllCountLabel('chat') }}）を削除しますか？メッセージもすべて削除されます。</p>
           <div class="delete-confirm-actions">
             <button class="danger-btn" type="button" @click="doDeleteAll('chat')">すべて削除</button>
             <button class="ghost-btn" type="button" @click="cancelDeleteAll">キャンセル</button>

@@ -10,7 +10,7 @@ vi.mock('../src/lib/api.js', () => ({
   result: vi.fn(),
   listRequests: vi.fn(),
   rename: vi.fn(),
-  deleteRequest: vi.fn(),
+  deleteRequest: vi.fn(), deleteAllRequests: vi.fn(),
 }));
 
 const groqFake = vi.hoisted(() => ({ chat: vi.fn(), register: vi.fn(), clients: [] }));

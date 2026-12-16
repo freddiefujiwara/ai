@@ -10,11 +10,11 @@ vi.mock('../src/lib/api.js', () => ({
   result: vi.fn(),
   listRequests: vi.fn(),
   rename: vi.fn(),
-  deleteRequest: vi.fn(),
+  deleteRequest: vi.fn(), deleteAllRequests: vi.fn(),
 }));
 
 import App from '../src/App.vue';
-import { listRequests, result, deleteRequest } from '../src/lib/api.js';
+import { listRequests, result, deleteRequest, deleteAllRequests } from '../src/lib/api.js';
 import { buildTranslateRequest } from '../src/lib/translate.js';
 
 const C1 = {
@@ -112,6 +112,7 @@ beforeEach(() => {
     messages: HISTORY_MESSAGES[id] || [],
   }));
   deleteRequest.mockImplementation(async () => ({ ok: true }));
+  deleteAllRequests.mockImplementation(async (token, kind) => ({ ok: true, kind, deleted: 2 }));
 });
 
 afterEach(() => {
@@ -149,6 +150,7 @@ describe('delete all (chat list)', () => {
 
     expect(confirmSpy).not.toHaveBeenCalled();
     expect(deleteRequest).not.toHaveBeenCalled();
+    expect(deleteAllRequests).not.toHaveBeenCalled();
     const confirmBox = confirmIn(el.querySelector('.list-actions'));
     expect(confirmBox).not.toBeNull();
     expect(confirmBox.textContent).toContain('すべての会話（2件）を削除しますか？');
@@ -159,12 +161,62 @@ describe('delete all (chat list)', () => {
     confirmButton(confirmBox, 'キャンセル').click();
     await flush();
     expect(deleteRequest).not.toHaveBeenCalled();
+    expect(deleteAllRequests).not.toHaveBeenCalled();
     expect(confirmIn(el)).toBeNull();
     expect(deleteAllButtonIn(el)).not.toBeUndefined();
     expect(chatItems()).toHaveLength(2);
   });
 
-  it('removes every chat conversation at once and deletes them in the background; a stale refresh does not resurrect them', async () => {
+  it('sends one server-side delete_all instead of per-id deletes', async () => {
+    await mountList();
+
+    deleteAllButtonIn(el).click();
+    await flush();
+    confirmButton(confirmIn(el.querySelector('.list-actions')), 'すべて削除').click();
+    await flush();
+
+    expect(deleteAllRequests).toHaveBeenCalledTimes(1);
+    expect(deleteAllRequests).toHaveBeenCalledWith('dummy', 'chat');
+    expect(deleteRequest).not.toHaveBeenCalled();
+    expect(chatItems()).toHaveLength(0);
+    expect(el.textContent).toContain('まだ会話がありません');
+
+    // A stale refresh does not resurrect the deleted conversations.
+    await vi.advanceTimersByTimeAsync(60_000);
+    await flush();
+    expect(chatItems()).toHaveLength(0);
+    expect(deleteAllButtonIn(el)).toBeUndefined();
+  });
+
+  it('shows "20件以上" instead of a bare "20件" when the known count hits the server list cap', async () => {
+    const many = Array.from({ length: 20 }, (_, i) => ({
+      id: `c${i}`, status: 'replied', round: 1,
+      created_at: '2026-11-25T01:00:00.000Z', last_activity_at: '2026-11-25T01:00:00.000Z',
+      title: '', preview: `ダミー会話${i}`,
+    }));
+    listRequests.mockImplementation(async (token, opts) => (
+      opts && opts.kind === 'translate'
+        ? { ok: true, requests: [] }
+        : { ok: true, requests: many.map((r) => ({ ...r })) }
+    ));
+    app = createApp(App);
+    app.mount(el);
+    await flush();
+    tabNamed('依頼').click();
+    await flush();
+    el.querySelector('.nav-menu')?.click();
+    await flush();
+    expect(chatItems()).toHaveLength(20);
+
+    deleteAllButtonIn(el).click();
+    await flush();
+    const confirmBox = confirmIn(el.querySelector('.list-actions'));
+    expect(confirmBox.textContent).toContain('すべての会話（20件以上）を削除しますか？');
+    expect(confirmBox.textContent).not.toContain('（20件）');
+  });
+
+  it('falls back to per-id deletes when the backend has no delete_all; a stale refresh does not resurrect them', async () => {
+    deleteAllRequests.mockRejectedValue(new Error('unknown action'));
     const releases = [];
     deleteRequest.mockImplementation(() => new Promise((resolve) => { releases.push(resolve); }));
     await mountList();
@@ -197,7 +249,8 @@ describe('delete all (chat list)', () => {
     await flush();
     confirmButton(confirmIn(el.querySelector('.list-actions')), 'すべて削除').click();
     await flush();
-    expect(deletedIds().sort()).toEqual(['c1', 'c2']);
+    expect(deleteAllRequests).toHaveBeenCalledTimes(1);
+    expect(deleteAllRequests).toHaveBeenCalledWith('dummy', 'chat');
     expect(chatItems()).toHaveLength(0);
 
     tabNamed('翻訳').click();
@@ -205,7 +258,8 @@ describe('delete all (chat list)', () => {
     expect(historyItems()).toHaveLength(2);
   });
 
-  it('hides every conversation, then restores the one that never deletes and reports it', async () => {
+  it('hides every conversation, then restores the one that never deletes and reports it (fallback path)', async () => {
+    deleteAllRequests.mockRejectedValue(new Error('unknown action'));
     deleteRequest.mockImplementation(async (token, id) => {
       if (id === 'c2') throw new Error('HTTP 500');
       return { ok: true };
@@ -236,6 +290,7 @@ describe('delete all (translate history)', () => {
 
     expect(confirmSpy).not.toHaveBeenCalled();
     expect(deleteRequest).not.toHaveBeenCalled();
+    expect(deleteAllRequests).not.toHaveBeenCalled();
     const confirmBox = confirmIn(history);
     expect(confirmBox).not.toBeNull();
     expect(confirmBox.textContent).toContain('翻訳履歴をすべて（2件）削除しますか？');
@@ -244,18 +299,21 @@ describe('delete all (translate history)', () => {
     confirmButton(confirmBox, 'キャンセル').click();
     await flush();
     expect(deleteRequest).not.toHaveBeenCalled();
+    expect(deleteAllRequests).not.toHaveBeenCalled();
     expect(historyItems()).toHaveLength(2);
     expect(deleteAllButtonIn(history)).not.toBeUndefined();
   });
 
-  it('only deletes the translate kind and leaves the chat list untouched', async () => {
+  it('sends one server-side delete_all for the translate kind and leaves the chat list untouched', async () => {
     await mountApp();
     const history = el.querySelector('.translate-history');
     deleteAllButtonIn(history).click();
     await flush();
     confirmButton(confirmIn(history), 'すべて削除').click();
     await flush();
-    expect(deletedIds().sort()).toEqual(['th1', 'th2']);
+    expect(deleteAllRequests).toHaveBeenCalledTimes(1);
+    expect(deleteAllRequests).toHaveBeenCalledWith('dummy', 'translate');
+    expect(deleteRequest).not.toHaveBeenCalled();
     expect(historyItems()).toHaveLength(0);
     expect(history.textContent).toContain('まだ翻訳履歴がありません');
 
@@ -287,7 +345,8 @@ describe('delete all (translate history)', () => {
     expect(historyItems()).toHaveLength(0);
   });
 
-  it('restores the entry that never deletes and reports it on the translate screen', async () => {
+  it('restores the entry that never deletes and reports it on the translate screen (fallback path)', async () => {
+    deleteAllRequests.mockRejectedValue(new Error('unknown action'));
     deleteRequest.mockImplementation(async (token, id) => {
       if (id === 'th2') throw new Error('HTTP 500');
       return { ok: true };

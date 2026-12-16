@@ -6,7 +6,7 @@ import { createApp } from 'vue';
 vi.mock('../src/lib/api.js', () => ({
   exchangeSession: vi.fn(), shareLogin: vi.fn(), issueShareLink: vi.fn(),
   ask: vi.fn(), answer: vi.fn(), result: vi.fn(), listRequests: vi.fn(),
-  rename: vi.fn(), deleteRequest: vi.fn(), uploadImage: vi.fn(), uploadVideo: vi.fn(),
+  rename: vi.fn(), deleteRequest: vi.fn(), deleteAllRequests: vi.fn(), uploadImage: vi.fn(), uploadVideo: vi.fn(),
 }));
 
 import App from '../src/App.vue';
