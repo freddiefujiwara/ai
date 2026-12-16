@@ -86,15 +86,15 @@ describe('send shows the message at once and keeps the list current', () => {
     el.querySelector('.composer .primary-btn').click();
     await flush();
     // 送信の応答を待たず、文はすぐ会話に出る (入力欄はその場で空)。
-    const during = [...el.querySelectorAll('.bubble')].map((b) => b.textContent).join('\n');
-    expect(during).toContain('送信中に見える文');
+    const pending = el.querySelector('.bubble.out.send-pending');
+    expect(pending.textContent).toContain('送信中に見える文');
+    expect(pending.querySelector('[role="status"]').textContent).toBe('再送中');
     expect(el.querySelector('.composer textarea').value).toBe('');
     // 自動再送 (2s, 4s, 8s, 16s のバックオフ) のあいだも文は残る。
     for (const ms of [2000, 4000, 8000]) {
       await vi.advanceTimersByTimeAsync(ms);
       await flush();
-      const retrying = [...el.querySelectorAll('.bubble')].map((b) => b.textContent).join('\n');
-      expect(retrying).toContain('送信中に見える文');
+      expect(el.querySelector('.bubble.out.send-pending')).toBe(pending);
     }
     // 5回目の失敗で諦める: 文は下書きへ戻り、仮表示は消える。
     await vi.advanceTimersByTimeAsync(16000);
@@ -102,19 +102,52 @@ describe('send shows the message at once and keeps the list current', () => {
     expect(answer).toHaveBeenCalledTimes(5);
     const after = [...el.querySelectorAll('.bubble')].map((b) => b.textContent).join('\n');
     expect(after).not.toContain('送信中に見える文');
-    expect(el.textContent).toContain('送信できませんでした');
+    expect(el.querySelector('.composer textarea').value).toBe('送信中に見える文');
+    expect(el.querySelector('.send-failed').textContent).toContain('送信できませんでした');
+    expect(el.querySelector('.send-retry')).not.toBeNull();
   });
 
   it('does not duplicate the optimistic text after answer returns', async () => {
     await openThread(async () => ({ ok: true, id: 'c1', status: 'replied', round: 1, title: '', messages: FIRST.map((m) => ({ ...m })) }));
-    answer.mockImplementation(async () => ({ ok: true, id: 'c1', status: 'pending', round: 2 }));
+    let accept;
+    answer.mockReturnValue(new Promise((resolve) => { accept = resolve; }));
     result.mockImplementation(() => new Promise(() => {}));
     setDraft('一度だけ');
     await flush();
     el.querySelector('.composer .primary-btn').click();
     await flush();
-    const bubbles = [...el.querySelectorAll('.bubble')].map((b) => b.textContent);
-    expect(bubbles.filter((t) => t.includes('一度だけ'))).toHaveLength(1);
+    const pending = el.querySelector('.bubble.out.send-pending');
+    expect(pending.textContent).toContain('一度だけ');
+    expect(pending.querySelector('[role="status"]').textContent).toBe('送信中');
+    expect(el.querySelectorAll('.bubble.out:not(.send-pending)')).toHaveLength(1);
+    accept({ ok: true, id: 'c1', status: 'pending', round: 2 });
+    await flush();
+    expect(pending.classList.contains('send-pending')).toBe(false);
+    expect(pending.querySelector('[role="status"]')).toBeNull();
+    expect([...el.querySelectorAll('.bubble')].filter((b) => b.textContent.includes('一度だけ'))).toHaveLength(1);
+  });
+
+  it('keeps later queued bubbles gray when the first acceptance refreshes the thread', async () => {
+    await openThread(async () => ({ ok: true, id: 'c1', status: 'replied', round: 1, title: '', messages: FIRST }));
+    let acceptFirst;
+    answer.mockReturnValueOnce(new Promise((resolve) => { acceptFirst = resolve; }));
+    answer.mockReturnValueOnce(new Promise(() => {}));
+    for (const text of ['先の送信', '後の送信']) {
+      setDraft(text);
+      await flush();
+      el.querySelector('.composer .primary-btn').click();
+      await flush();
+    }
+    expect(el.querySelectorAll('.bubble.out.send-pending')).toHaveLength(2);
+    result.mockResolvedValue({ ok: true, id: 'c1', status: 'pending', round: 2, messages: [
+      ...FIRST, { round: 2, direction: 'out', text: '先の送信', at: '2026-11-25T01:01:00.000Z' },
+    ] });
+    acceptFirst({ ok: true, id: 'c1', status: 'pending', round: 2 });
+    await flush();
+    const pending = el.querySelectorAll('.bubble.out.send-pending');
+    expect(pending).toHaveLength(1);
+    expect(pending[0].textContent).toContain('後の送信');
+    expect([...el.querySelectorAll('.bubble.out:not(.send-pending)')].some((b) => b.textContent.includes('先の送信'))).toBe(true);
   });
 
   it('updates the conversation list right after sending (no wait for polling)', async () => {

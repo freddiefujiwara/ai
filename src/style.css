@@ -784,6 +784,17 @@ button.ghost.active {
   border-bottom-right-radius: 4px;
 }
 
+.bubble.out.send-pending {
+  background: var(--track);
+  color: var(--muted);
+  filter: grayscale(1);
+}
+
+.bubble .bubble-send-status {
+  margin-inline-start: 4px;
+  background: var(--surface);
+}
+
 .bubble.in {
   align-self: flex-start;
   background: var(--surface);
@@ -1533,30 +1544,6 @@ button.ghost.active {
 
 @media (prefers-reduced-motion: reduce) {
   .typing-dots i { animation: none; opacity: 0.6; }
-}
-
-/* composer (sticky) の直上に乗せる。fixed + bottom は iOS で
-   キーボード表示時もレイアウトビューポート基準のままなので、
-   見た目の中央に浮いて入力欄・送信ボタンに重なっていた。 */
-.send-pending-pill {
-  position: absolute;
-  bottom: calc(100% + 8px);
-  left: 50%;
-  transform: translateX(-50%);
-  z-index: 4;
-  margin: 0;
-  font-size: 0.8rem;
-  color: var(--muted);
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 999px;
-  padding: 5px 12px;
-  white-space: nowrap;
-  pointer-events: none;
-}
-
-.to-latest.raised {
-  bottom: calc(100% + 44px);
 }
 
 .to-latest {

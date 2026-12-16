@@ -107,14 +107,19 @@ test("ai staging chat: send, server acceptance and polled reply", async ({ page 
   await expect(page).toHaveURL(/\/ai\/staging\/new\/instinct$/);
   const sent = page.locator(".messages .bubble.out");
   const received = page.locator(".messages .bubble.in");
-  const delivery = page.getByText("サーバーの受け付けをまだ確認できていません。", { exact: true });
+  const delivery = sent.getByRole("status");
+  const replyWait = page.locator(".pending-note");
   const chip = page.locator(".thread-status");
 
   try {
     await page.locator(".composer textarea").fill(prompt);
     await page.locator(".composer button[type=submit]").click();
     await expect(sent).toContainText(prompt);
-    await expect(delivery).toBeVisible();
+    await expect(sent).toHaveClass(/send-pending/);
+    await expect(delivery).toHaveText("送信中");
+    await expect(page.locator(".send-pending-pill")).toHaveCount(0);
+    await expect(chip).toHaveCount(0);
+    await expect(replyWait).toHaveCount(0);
     await expect(received).toHaveCount(0);
     await expect.poll(() => sends).toEqual([
       { action: "ask", engine: "instinct", prompt, sessionToken: "e2e-dummy-session" },
@@ -124,7 +129,9 @@ test("ai staging chat: send, server acceptance and polled reply", async ({ page 
   }
 
   await expect(page).toHaveURL(path);
-  await expect(delivery).toBeHidden();
+  await expect(delivery).toHaveCount(0);
+  await expect(sent).not.toHaveClass(/send-pending/);
+  await expect(replyWait).toBeVisible();
   await expect(chip).toHaveText("送信済み");
   await expect.poll(() => pendingReads).toBeGreaterThan(0);
   await expect(received).toHaveCount(0);

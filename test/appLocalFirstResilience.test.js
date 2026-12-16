@@ -144,6 +144,7 @@ describe('リロードを挟んだ未送信キューの復元', () => {
     expect(loadOutbox).toHaveBeenCalled();
     expect(answer).not.toHaveBeenCalled();
     expect(db.outbox).toHaveLength(1);
+    expect(el.querySelector('.bubble.out.send-pending').textContent).toContain('保留中');
     confirmList({ ok: true, requests: [{ ...ROW }] });
     await flushMany();
     expect(answer).toHaveBeenCalledTimes(1);

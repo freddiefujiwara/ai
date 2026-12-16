@@ -133,6 +133,7 @@ describe('chat via direct Groq calls', () => {
     el.querySelector('.composer .primary-btn').click();
     await flush();
     expect(groqFake.register).toHaveBeenCalledTimes(1);
+    expect(el.querySelector('.bubble.out.send-pending [role="status"]').textContent).toBe('送信中');
     expect(bubbleTexts()).not.toContain('未同期の回答');
     rejectRegister(new Error('unauthorized'));
     await flush();
