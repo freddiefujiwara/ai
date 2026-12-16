@@ -921,10 +921,6 @@ function completeOutboxJob(job, data) {
       failedSends.value[realId] = failedSends.value[job.tempId];
       delete failedSends.value[job.tempId];
     }
-    if (stoppedWaiting.value[job.tempId]) {
-      stoppedWaiting.value[realId] = true;
-      delete stoppedWaiting.value[job.tempId];
-    }
     if (view.value === 'thread' && currentId.value === realId) syncUrl(false);
     if (typeof data.answer === 'string' && data.answer) {
       const round = Number(data.round) || 1;
@@ -1912,7 +1908,7 @@ function messagesEl() {
 
 // After the initial load of a thread, land on the latest message
 // (chat-style). openThread calls this for landing, and a send calls it
-// (via scrollToLatest) once the message is confirmed delivered. Polling
+// (via scrollToLatest) right when the message is sent. Polling
 // refreshes keep the current scroll position untouched.
 function pinToLatest() {
   const el = messagesEl();
@@ -1960,10 +1956,10 @@ async function scrollToLatest() {
   atLatest.value = true;
 }
 
-// 自分の送信が届いたことが確かなときだけ、「最新へ」を押したのと
-// 同じ位置へ移す (送った文が見える状態にする)。楽観表示の段階では
-// 動かさない: 失敗で文が消える経路では表示位置を維持する。受信だけの
-// 更新では呼ばれない。
+// 自分の送信では、「最新へ」を押したのと同じ位置へ移す (送った文が
+// 見える状態にする)。送信直後の仮表示の時点で呼び、サーバーの受付は
+// 待たない。失敗で文が消えるときは文が入力欄へ戻るので、表示位置は
+// そのままにする。受信だけの更新では呼ばれない。
 async function followSentMessage() {
   if (view.value !== 'thread') return;
   const seq = threadLoadSeq;
@@ -2243,26 +2239,8 @@ function pollThread() {
 // でも開いている間は15秒間隔で取り直す。同じ間隔で
 // 動いていれば張り直さない。画面を離れるときの stopPolling は
 // どちらの間隔のタイマーも止める。
-// 「待つのをやめる」: サーバー側の処理は止めない (ai-gas に取り消しは
-// 無い)。この画面で5秒ごとに見に行くのをやめ、待ち表示を畳むだけ。
-// 返信が届けば、ゆっくりした取り直しで表示される。
-const stoppedWaiting = ref({});
-const waitingStopped = computed(() => !!(currentId.value && stoppedWaiting.value[currentId.value]));
-function stopWaiting() {
-  if (!currentId.value) return;
-  stoppedWaiting.value[currentId.value] = true;
-  syncThreadPolling(currentStatus.value);
-}
-function resumeWaiting() {
-  if (!currentId.value) return;
-  delete stoppedWaiting.value[currentId.value];
-  syncThreadPolling(currentStatus.value);
-  void pollThread();
-}
-
 function syncThreadPolling(status) {
-  const stopped = !!(currentId.value && stoppedWaiting.value[currentId.value]);
-  const ms = status === 'pending' ? (stopped ? TIMEOUT_POLL_MS : PENDING_POLL_MS)
+  const ms = status === 'pending' ? PENDING_POLL_MS
     : status === 'timeout' ? TIMEOUT_POLL_MS
     : status === 'replied' && isSlackEngine(currentEngine.value) ? 15_000
       : 0;
@@ -2720,8 +2698,6 @@ async function send() {
     : [];
   sending.value = true;
   threadError.value = '';
-  // 新しく送ったら、待つのをやめた状態は解く (また返信を待つ)。
-  if (currentId.value) delete stoppedWaiting.value[currentId.value];
   if (failedSends.value[sendKey]) delete failedSends.value[sendKey];
   // 送信を始めた時点で、入力欄と添付プレビューをその場で空にする
   // (サーバーの応答を待たない)。送った文はすぐ会話へ出る。
@@ -2744,11 +2720,10 @@ async function send() {
     // 使えないので、キュー行きにする。
     if (engine === 'groq' && !isTemp) {
       showOptimisticOut(text, outAtts);
+      // 送信直後に「最新へ」と同じ位置へ移す (サーバーの応答は待たない)。
+      void followSentMessage();
       if (await tryDirectChat(text, candidate, sendSeq)) {
         clearDraftFor(sendKey);
-        // Groq 直接経路は回答まで届いた時点で送信成功とみなせるので、
-        // 「最新へ」と同じ位置へ移す。
-        if (session.value === candidate && sendSeq === threadLoadSeq) void followSentMessage();
         return;
       }
       dropOptimisticOut();
@@ -2786,6 +2761,9 @@ async function send() {
     }
     clearDraftFor(sendKey);
     addLocalMessages(outboxThreadId(job), [outboxMessage(job)]);
+    // 送信直後に「最新へ」と同じ位置へ移す (送った文が見える状態にする)。
+    // サーバーの受付は待たない。失敗時は文が入力欄へ戻る。
+    void followSentMessage();
     outboxEntries.value = enqueueOutbox(outboxEntries.value, job);
     persistOutbox();
     void flushOutbox();
@@ -3562,8 +3540,7 @@ onBeforeUnmount(() => {
         </div>
         </template>
       </div>
-      <p v-if="waitingForReply && !waitingStopped" class="pending-note"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>返信を待っています（目安1〜2分、最大10分）<button class="ghost-btn stop-wait" type="button" @click="stopWaiting">待つのをやめる</button></p>
-      <p v-else-if="waitingForReply" class="pending-note stopped">待つのをやめました。返信が届けば、ここに表示されます。<button class="ghost-btn stop-wait" type="button" @click="resumeWaiting">また待つ</button></p>
+      <p v-if="waitingForReply" class="pending-note"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>返信を待っています（目安1〜2分、最大10分）</p>
       <p v-if="currentStatus === 'timeout' && !threadLoading" class="error">返信がまだ届いていません。届き次第、ここに表示されます。</p>
       <div v-if="!currentId" class="engine-toggle" role="group" aria-label="相手のAIを選ぶ">
         <button
