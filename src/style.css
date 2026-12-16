@@ -655,6 +655,32 @@ button.ghost.active {
   color: #fff;
 }
 
+/* 削除中: 操作できない状態なのでグレー (pending と同じトーン)。 */
+.status-chip.deleting {
+  background: var(--track);
+  color: var(--muted);
+}
+
+/* 削除中の行: サーバーが削除を受け付けるまで操作を無効化し、
+   グレーアウトして状態を示す。 */
+.request-item.deleting,
+.translate-history-item.deleting,
+.rail-item.deleting {
+  opacity: 0.45;
+}
+
+.request-item.deleting .request-row,
+.translate-history-item.deleting .translate-history-row {
+  cursor: default;
+}
+
+/* グレーアウト表示のラッパーはレイアウトに影響させない
+   (行 = 行ボタン + 削除ボタンの flex 配置を保つ)。 */
+.request-row-deleting,
+.th-deleting {
+  display: contents;
+}
+
 .engine-chip {
   font-size: 0.78rem;
   font-weight: 700;

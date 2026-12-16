@@ -122,7 +122,7 @@ describe('inline delete confirmation (list)', () => {
     expect(items()).toHaveLength(2);
   });
 
-  it('removes the row at once while the delete is still in flight, without refetching the list', async () => {
+  it('grays out the row while the delete is in flight, then removes it when the server accepts, without refetching the list', async () => {
     let release;
     deleteRequest.mockImplementation(() => new Promise((resolve) => { release = resolve; }));
     await mountList();
@@ -135,14 +135,20 @@ describe('inline delete confirmation (list)', () => {
       .find((b) => b.textContent.includes('本当に削除')).click();
     await flush();
 
-    // The server delete has not answered yet, but the row is already gone
-    // (no waiting on the slow backend).
+    // The server delete has not answered yet: the row stays, grayed out
+    // as 削除中 with its controls disabled.
     expect(deleteRequest).toHaveBeenCalledWith('dummy', 'c1');
-    expect(itemWith('一件目の会話')).toBeUndefined();
-    expect(items()).toHaveLength(1);
+    const grayed = itemWith('一件目の会話');
+    expect(grayed).not.toBeUndefined();
+    expect(grayed.classList.contains('deleting')).toBe(true);
+    expect(grayed.textContent).toContain('削除中');
+    expect(grayed.querySelector('.request-row').disabled).toBe(true);
+    expect(items()).toHaveLength(2);
 
+    // Once the server accepts the delete, the row goes.
     release({ ok: true });
     await flush();
+    expect(itemWith('一件目の会話')).toBeUndefined();
     expect(items()).toHaveLength(1);
     expect(listRequests.mock.calls.length).toBe(listCallsBefore);
   });
@@ -185,7 +191,7 @@ describe('inline delete confirmation (list)', () => {
     expect(el.textContent).not.toContain('削除できませんでした');
   });
 
-  it('keeps the row hidden and retries a failed delete until it succeeds', async () => {
+  it('keeps the row grayed out and retries a failed delete until it succeeds', async () => {
     let calls = 0;
     deleteRequest.mockImplementation(async () => {
       calls += 1;
@@ -200,17 +206,19 @@ describe('inline delete confirmation (list)', () => {
       .find((b) => b.textContent.includes('本当に削除')).click();
     await flush();
     expect(deleteRequest).toHaveBeenCalledTimes(1);
-    expect(itemWith('一件目の会話')).toBeUndefined();
+    // Grayed out while retrying.
+    expect(itemWith('一件目の会話').classList.contains('deleting')).toBe(true);
 
     await vi.advanceTimersByTimeAsync(30_000);
     await flush();
     expect(deleteRequest).toHaveBeenCalledTimes(3);
-    // Stays gone, even though the stale list refresh still returns it.
+    // The retry succeeded, so the row is gone. It stays gone even though
+    // the stale list refresh still returns it (tombstone).
     expect(itemWith('一件目の会話')).toBeUndefined();
     expect(el.textContent).not.toContain('削除できませんでした');
   });
 
-  it('gives up after repeated failures: the row comes back and an error is shown', async () => {
+  it('gives up after repeated failures: the gray-out lifts and an error is shown', async () => {
     deleteRequest.mockImplementation(async () => { throw new Error('HTTP 500'); });
     await mountList();
     const first = itemWith('一件目の会話');
@@ -219,12 +227,16 @@ describe('inline delete confirmation (list)', () => {
     [...first.querySelectorAll('.delete-confirm-actions button')]
       .find((b) => b.textContent.includes('本当に削除')).click();
     await flush();
-    expect(itemWith('一件目の会話')).toBeUndefined();
+    // Grayed out while the delete is being retried.
+    expect(itemWith('一件目の会話').classList.contains('deleting')).toBe(true);
 
     await vi.advanceTimersByTimeAsync(120_000);
     await flush();
     expect(deleteRequest).toHaveBeenCalledTimes(5);
-    expect(itemWith('一件目の会話')).not.toBeUndefined();
+    const restored = itemWith('一件目の会話');
+    expect(restored).not.toBeUndefined();
+    expect(restored.classList.contains('deleting')).toBe(false);
+    expect(restored.querySelector('.request-row').disabled).toBe(false);
     expect(el.textContent).toContain('削除できなかった会話があります');
   });
 });

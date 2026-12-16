@@ -160,7 +160,7 @@ describe('inline delete confirmation (translate history)', () => {
     expect(historyItems()).toHaveLength(2);
   });
 
-  it('removes the row at once while the delete is in flight, without refetching the history', async () => {
+  it('grays out the row while the delete is in flight, then removes it when the server accepts, without refetching the history', async () => {
     let release;
     deleteRequest.mockImplementation(() => new Promise((resolve) => { release = resolve; }));
     await mountPanel();
@@ -171,12 +171,20 @@ describe('inline delete confirmation (translate history)', () => {
     confirmButton(first, '本当に削除').click();
     await flush();
 
+    // The server delete has not answered yet: the row stays, grayed out
+    // as 削除中 with its controls disabled.
     expect(deleteRequest).toHaveBeenCalledWith('dummy', 'th1');
-    expect(itemWith('おはようございます。')).toBeUndefined();
-    expect(historyItems()).toHaveLength(1);
+    const grayed = itemWith('おはようございます。');
+    expect(grayed).not.toBeUndefined();
+    expect(grayed.classList.contains('deleting')).toBe(true);
+    expect(grayed.textContent).toContain('削除中');
+    expect(grayed.querySelector('.translate-history-row').disabled).toBe(true);
+    expect(historyItems()).toHaveLength(2);
 
+    // Once the server accepts the delete, the row goes.
     release({ ok: true });
     await flush();
+    expect(itemWith('おはようございます。')).toBeUndefined();
     expect(historyItems()).toHaveLength(1);
     expect(historyListCalls()).toBe(listCallsBefore);
   });
@@ -216,18 +224,22 @@ describe('inline delete confirmation (translate history)', () => {
     expect(el.querySelector('.translate-history').textContent).not.toContain('削除できませんでした');
   });
 
-  it('hides the entry, retries, and brings it back with an error when every retry fails', async () => {
+  it('grays out the entry, retries, and lifts the gray-out with an error when every retry fails', async () => {
     deleteRequest.mockImplementation(async () => { throw new Error('HTTP 500'); });
     await mountPanel();
     const first = itemWith('おはようございます。');
     await openConfirm(first);
     confirmButton(first, '本当に削除').click();
     await flush();
-    expect(historyItems()).toHaveLength(1);
+    // Grayed out while the delete is being retried.
+    expect(itemWith('おはようございます。').classList.contains('deleting')).toBe(true);
 
     await vi.advanceTimersByTimeAsync(120_000);
     await flush();
     expect(deleteRequest).toHaveBeenCalledTimes(5);
+    const restored = itemWith('おはようございます。');
+    expect(restored).not.toBeUndefined();
+    expect(restored.classList.contains('deleting')).toBe(false);
     expect(historyItems()).toHaveLength(2);
     expect(el.querySelector('.translate-history').textContent).toContain('削除できなかった会話があります');
   });
