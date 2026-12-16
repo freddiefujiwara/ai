@@ -1791,6 +1791,9 @@ function onVisibilityChange() {
     retrySessionCheck();
   } else if (session.value) {
     void flushOutbox();
+    // 起動時 (resumeOutbox) だけでなく、フォアグラウンド復帰時にも
+    // 未完了の削除キューの再送を再開する。
+    void resumeDeletes();
   }
   listHiddenAt = 0;
 }
@@ -2809,6 +2812,20 @@ function cancelDeleteAll() {
   confirmDeleteAllKind.value = '';
 }
 
+// 削除の確定直後は行を消さず「削除中」(グレーアウト・操作無効) に
+// する。開いている会話の削除なら一覧へ戻し、そこで行の状態を見せる。
+// 行自体が消えるのは、サーバーが削除を受け付けた (finishDelete) とき。
+function markDeletingLocally(id) {
+  confirmDeleteId.value = null;
+  if (view.value === 'thread' && id === currentId.value) {
+    stopPolling();
+    currentId.value = null;
+    currentTitle.value = '';
+    messages.value = [];
+    backToList();
+  }
+}
+
 // 削除が確定した会話を、その場で画面と記録から落とす。再取得を
 // 待たないので、成功した瞬間に一覧から消える (reader と同じ)。
 function applyDeletedLocally(id) {
@@ -2844,12 +2861,19 @@ function showDeleteError(message) {
   else listError.value = message;
 }
 
-// 削除は画面から先に消し、サーバーへの削除依頼は裏で送る。ai-gas の
-// delete は行の削除・Drive のゴミ箱・トリガー同期で数秒かかるため、
-// 終わるまで待つと画面が固まって見える。未完了のIDは端末に残し
-// (pendingDeletes)、閉じても再開できる。失敗しても自動で再送し、
-// 上限を超えたら元に戻してエラーを出す。
+// 削除は確定直後に行をグレーアウト (「削除中」・操作無効) にし、
+// サーバーへの削除依頼は裏で送る。ai-gas の delete は行の削除・
+// Drive のゴミ箱・トリガー同期で数秒かかるため、受付を待ってから
+// 行を消す (消えるまで待つと画面が固まって見える)。未完了のIDは
+// 端末に残し (pendingDeletes)、閉じても再開できる。失敗しても自動で
+// 再送し、上限を超えたらグレーアウトを解除してエラーを出す。
 const pendingDeletes = ref([]);
+// 削除をサーバーが受け付けるまでの間、行をグレーアウト (「削除中」)
+// にして操作を無効化する対象のID。pendingDeletes がそのまま正。
+const deletingIdSet = computed(() => new Set(pendingDeletes.value));
+// 開いている会話が削除中か (深リンクなどで削除中の会話を開いた
+// ときに、その旨を詳細画面へ出す)。
+const currentDeleting = computed(() => !!currentId.value && deletingIdSet.value.has(currentId.value));
 const deleteAttempts = new Map();
 let deletesLoaded = false;
 let deleteFlushing = false;
@@ -2857,17 +2881,6 @@ let deleteRetryTimer = null;
 
 function persistPendingDeletes() {
   savePendingDeletes(pendingDeletes.value).catch(() => {});
-}
-
-// 保留中のIDを墓標に載せ、一覧にも出さない (再読み込み後も隠す)。
-function hidePendingDeletes() {
-  const ids = pendingDeletes.value;
-  if (!ids.length) return;
-  deletedIds.value = new Set([...deletedIds.value, ...ids]);
-  deletedHistoryIds.value = new Set([...deletedHistoryIds.value, ...ids]);
-  requests.value = requests.value.filter((r) => !ids.includes(r.id));
-  translateHistory.value = translateHistory.value.filter((h) => !ids.includes(h.id));
-  translateAllIds.value = translateAllIds.value.filter((x) => !ids.includes(x));
 }
 
 async function resumeDeletes() {
@@ -2878,7 +2891,8 @@ async function resumeDeletes() {
       const saved = await loadPendingDeletes();
       for (const id of saved) pendingDeletes.value = addPendingDelete(pendingDeletes.value, id);
     } catch { /* 読めなければ空のまま */ }
-    hidePendingDeletes();
+    // 未完了の削除はグレーアウト (削除中) で表示したまま再送する。
+    // サーバーにまだある間は行が見えるのが正しい動作。
   }
   void flushDeletes();
 }
@@ -2904,17 +2918,23 @@ async function flushDeletes() {
       if (!session.value) return;
       try {
         await deleteRequest(session.value.token, id);
+        // サーバーが受け付けた時点で、グレーアウトしていた行を消す。
         finishDelete(id);
+        applyDeletedLocally(id);
       } catch (e) {
         if (handleAuthFailure(e)) return;
         if (e && e.message === 'request not found') {
+          // 既にサーバーに無い = 削除済みと同じ。行を消して終わり。
           finishDelete(id);
+          applyDeletedLocally(id);
           continue;
         }
         const n = (deleteAttempts.get(id) || 0) + 1;
         deleteAttempts.set(id, n);
         if (n >= DELETE_MAX_ATTEMPTS) {
-          // 削除できなかった。墓標を外して一覧に戻し、知らせる。
+          // 削除できなかった。グレーアウトを解除して (個別削除の行は
+          // 残っている) 知らせる。全削除の代替経路で墓標に載って
+          // いる分は外して一覧に戻す。
           finishDelete(id);
           deletedIds.value = new Set([...deletedIds.value].filter((x) => x !== id));
           deletedHistoryIds.value = new Set([...deletedHistoryIds.value].filter((x) => x !== id));
@@ -2948,7 +2968,7 @@ async function doDelete(id) {
     return;
   }
   enqueueDelete(id);
-  applyDeletedLocally(id);
+  markDeletingLocally(id);
   void flushDeletes();
 }
 
@@ -3247,6 +3267,7 @@ onBeforeUnmount(() => {
         :confirm-delete-all="confirmDeleteAllKind === 'translate'"
         :delete-all-count-label="deleteAllCountLabel('translate')"
         :confirm-delete-id="confirmDeleteId"
+        :deleting-ids="pendingDeletes"
         @pick="applyHistoryEntry"
         @ask-delete="askDeleteFromHistory"
         @confirm-delete="doDelete"
@@ -3268,11 +3289,12 @@ onBeforeUnmount(() => {
             v-for="r in filteredRequests"
             :key="r.id"
             class="rail-item"
-            :class="{ current: view === 'thread' && r.id === currentId }"
+            :class="{ current: view === 'thread' && r.id === currentId, deleting: deletingIdSet.has(r.id) }"
             type="button"
             :title="displayTitle(r)"
             :aria-label="displayTitle(r)"
             :aria-current="view === 'thread' && r.id === currentId ? 'true' : null"
+            :disabled="deletingIdSet.has(r.id)"
             @click="openThread(r.id)"
           >{{ railInitial(r) }}<span v-if="unreadIdSet.has(r.id)" class="unread-dot rail-dot"></span></button>
         </div>
@@ -3318,8 +3340,21 @@ onBeforeUnmount(() => {
       <ul v-else class="request-list">
         <template v-for="row in listRows" :key="row.key">
         <li v-if="row.type === 'label'" class="list-group-label"><button type="button" class="group-toggle" :aria-expanded="!row.collapsed" @click="toggleGroup(row.label)">{{ row.collapsed ? '▸' : '▾' }} {{ row.label }}</button></li>
-        <li v-else class="request-item" :class="{ current: sideStyled && view === 'thread' && row.r.id === currentId }">
-          <div v-if="confirmDeleteId === row.r.id" class="delete-confirm">
+        <li v-else class="request-item" :class="{ current: sideStyled && view === 'thread' && row.r.id === currentId, deleting: deletingIdSet.has(row.r.id) }">
+          <div v-if="deletingIdSet.has(row.r.id)" class="request-row-deleting">
+            <button class="request-row" type="button" disabled aria-disabled="true">
+              <span class="req-main">
+                <span class="req-title">{{ displayTitle(row.r) }}</span>
+                <span class="req-sub">
+                  <span class="status-chip deleting">削除中</span>
+                  <span class="engine-chip" :class="row.r.engine">{{ engineLabel(row.r.engine) }}</span>
+                  <span>{{ formatDateTime(row.r.created_at) }}</span>
+                  <span class="req-meta">往復 {{ row.r.round }}</span>
+                </span>
+              </span>
+            </button>
+          </div>
+          <div v-else-if="confirmDeleteId === row.r.id" class="delete-confirm">
             <p>この会話を削除しますか？メッセージもすべて削除されます。</p>
             <div class="delete-confirm-actions">
               <button class="danger-btn" type="button" @click="doDelete(row.r.id)">本当に削除</button>
@@ -3397,6 +3432,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <p v-if="threadError" class="error">{{ threadError }}</p>
+      <p v-if="currentDeleting" class="meta deleting-note" role="status">この会話は削除中です。サーバーで削除され次第、一覧から消えます。</p>
       <div v-if="currentFailedSend" class="send-failed" role="alert">
         <p class="send-failed-text"><strong>送信できませんでした。</strong>{{ currentFailedSend.reason }}<template v-if="!currentFailedSend.tooLong"> 入力欄には文を残してあります。</template></p>
         <button v-if="!currentFailedSend.tooLong" class="primary-btn send-retry" type="button" :disabled="!canSend || sending || threadLoading" @click="resendFailed">再送</button>

@@ -1,6 +1,6 @@
-// 会話の削除は画面から先に消し、サーバーへの依頼は裏で送る。
-// 依頼が届く前にページを閉じても失われないことを、本物の IndexedDB
-// の振る舞い (fake-indexeddb) で確かめる。全てダミーデータ。
+// 会話の削除は確定直後に行をグレーアウト (「削除中」) にし、サーバーへの
+// 依頼は裏で送る。依頼が届く前にページを閉じても失われないことを、本物の
+// IndexedDB の振る舞い (fake-indexeddb) で確かめる。全てダミーデータ。
 import 'fake-indexeddb/auto';
 import { IDBFactory } from 'fake-indexeddb';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -62,7 +62,7 @@ afterEach(() => {
 });
 
 describe('削除が失われない', () => {
-  it('サーバーの応答前に、未完了の削除を端末へ保存する', async () => {
+  it('サーバーの応答前に、未完了の削除を端末へ保存し、行はグレーアウトする', async () => {
     deleteRequest.mockImplementation(() => new Promise(() => {})); // 永遠に応答しない
     await mountList();
     expect(items()).toHaveLength(2);
@@ -71,18 +71,35 @@ describe('削除が失われない', () => {
     await wait();
     [...first.querySelectorAll('.delete-confirm-actions button')].find((b) => b.textContent.includes('本当に削除')).click();
     await wait();
-    expect(items()).toHaveLength(1);
+    // 行は消さずグレーアウト (削除中・操作無効)。
+    expect(items()).toHaveLength(2);
+    const grayed = items().find((li) => li.textContent.includes('一件目の会話'));
+    expect(grayed.classList.contains('deleting')).toBe(true);
+    expect(grayed.textContent).toContain('削除中');
+    expect(grayed.querySelector('.request-row').disabled).toBe(true);
     expect(await loadPendingDeletes()).toEqual(['c1']);
   });
 
-  it('再読み込み後も、保存済みの未完了の削除を一覧から隠して続きを送る', async () => {
+  it('再読み込み後は、保存済みの未完了の削除をグレーアウトで表示して続きを送る', async () => {
+    deleteRequest.mockImplementation(() => new Promise(() => {})); // 永遠に応答しない
     await savePendingDeletes(['c1']);
     await mountList();
     await vi.waitFor(() => expect(deleteRequest).toHaveBeenCalledWith('dummy', 'c1'));
-    // サーバーの一覧がまだ c1 を返していても出さない。
-    expect(items()).toHaveLength(1);
+    // サーバーの一覧がまだ c1 を返している間は、グレーアウトで見せる
+    // (隠さない)。削除中であることが分かればよい。
+    const grayed = items().find((li) => li.textContent.includes('一件目の会話'));
+    expect(grayed).not.toBeUndefined();
+    expect(grayed.classList.contains('deleting')).toBe(true);
+    expect(items().find((li) => li.textContent.includes('二件目の会話')).classList.contains('deleting')).toBe(false);
+  });
+
+  it('再読み込み後の再送が成功したら、その時点で一覧から消える', async () => {
+    await savePendingDeletes(['c1']);
+    await mountList();
+    await vi.waitFor(() => expect(deleteRequest).toHaveBeenCalledWith('dummy', 'c1'));
+    // 送れたので、行が消えて保存分は空になる。
+    await vi.waitFor(() => expect(items()).toHaveLength(1));
     expect(items()[0].textContent).toContain('二件目の会話');
-    // 送れたので、保存分は空になる。
     await vi.waitFor(async () => expect(await loadPendingDeletes()).toEqual([]));
   });
 });

@@ -1,8 +1,9 @@
 <script setup>
+import { computed } from 'vue';
 import { formatDateTime, statusLabel } from '../lib/chat.js';
 import { TRANSLATE_SOURCE_AUTO, detectLang, translateLangLabel, translateSnippet } from '../lib/translate.js';
 
-defineProps({
+const props = defineProps({
   entries: { type: Array, required: true },
   loading: Boolean,
   loadedOnce: Boolean,
@@ -10,7 +11,12 @@ defineProps({
   confirmDeleteAll: Boolean,
   deleteAllCountLabel: String,
   confirmDeleteId: String,
+  // サーバーへの削除がまだ終わっていない会話のID。該当の行は
+  // 「削除中」としてグレーアウトし、操作を無効化する。
+  deletingIds: { type: Array, default: () => [] },
 });
+
+const deletingSet = computed(() => new Set(props.deletingIds));
 
 const emit = defineEmits([
   'pick', 'ask-delete', 'confirm-delete', 'cancel-delete',
@@ -51,8 +57,19 @@ function historyLangPair(entry) {
     </div>
     <p v-else-if="loadedOnce && entries.length === 0" class="meta">まだ翻訳履歴がありません。</p>
     <ul v-else-if="entries.length > 0" class="translate-history-list" :aria-busy="loading">
-      <li v-for="h in entries" :key="h.id" class="translate-history-item">
-        <div v-if="confirmDeleteId === h.id" class="delete-confirm">
+      <li v-for="h in entries" :key="h.id" class="translate-history-item" :class="{ deleting: deletingSet.has(h.id) }">
+        <div v-if="deletingSet.has(h.id)" class="th-deleting">
+          <button type="button" class="translate-history-row" disabled aria-disabled="true">
+            <span class="th-original">{{ translateSnippet(h.original) }}</span>
+            <span class="th-translated">{{ h.translated ? translateSnippet(h.translated) : statusLabel(h.status) }}</span>
+            <span class="th-meta">
+              <span class="status-chip deleting">削除中</span>
+              <span v-if="historyLangPair(h)">{{ historyLangPair(h) }}</span>
+              <span>{{ formatDateTime(h.created_at) }}</span>
+            </span>
+          </button>
+        </div>
+        <div v-else-if="confirmDeleteId === h.id" class="delete-confirm">
           <p>この会話を削除しますか？メッセージもすべて削除されます。</p>
           <div class="delete-confirm-actions">
             <button class="danger-btn" type="button" @click="emit('confirm-delete', h.id)">本当に削除</button>
