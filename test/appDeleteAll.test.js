@@ -167,7 +167,9 @@ describe('delete all (chat list)', () => {
     expect(chatItems()).toHaveLength(2);
   });
 
-  it('sends one server-side delete_all instead of per-id deletes', async () => {
+  it('grays out every row as 削除中 until the server-side delete_all answers, then removes them', async () => {
+    let releaseAll;
+    deleteAllRequests.mockImplementation(() => new Promise((resolve) => { releaseAll = resolve; }));
     await mountList();
 
     deleteAllButtonIn(el).click();
@@ -178,6 +180,17 @@ describe('delete all (chat list)', () => {
     expect(deleteAllRequests).toHaveBeenCalledTimes(1);
     expect(deleteAllRequests).toHaveBeenCalledWith('dummy', 'chat');
     expect(deleteRequest).not.toHaveBeenCalled();
+    // The rows stay on screen, grayed out and disabled, until the server
+    // accepts the delete.
+    expect(chatItems()).toHaveLength(2);
+    for (const item of chatItems()) {
+      expect(item.classList.contains('deleting')).toBe(true);
+      expect(item.textContent).toContain('削除中');
+      expect(item.querySelector('button').disabled).toBe(true);
+    }
+
+    releaseAll({ ok: true, kind: 'chat', deleted: 2 });
+    await flush();
     expect(chatItems()).toHaveLength(0);
     expect(el.textContent).toContain('まだ会話がありません');
 
@@ -215,7 +228,7 @@ describe('delete all (chat list)', () => {
     expect(confirmBox.textContent).not.toContain('（20件）');
   });
 
-  it('falls back to per-id deletes when the backend has no delete_all; a stale refresh does not resurrect them', async () => {
+  it('keeps the rows grayed out and falls back to per-id deletes when the backend has no delete_all; each row disappears as the server accepts it', async () => {
     deleteAllRequests.mockRejectedValue(new Error('unknown action'));
     const releases = [];
     deleteRequest.mockImplementation(() => new Promise((resolve) => { releases.push(resolve); }));
@@ -226,16 +239,24 @@ describe('delete all (chat list)', () => {
     confirmButton(confirmIn(el.querySelector('.list-actions')), 'すべて削除').click();
     await flush();
 
-    // Gone from the screen before any server delete has answered.
-    expect(chatItems()).toHaveLength(0);
-    expect(el.textContent).toContain('まだ会話がありません');
+    // Both rows stay on screen, grayed out, until each server delete
+    // answers.
+    expect(chatItems()).toHaveLength(2);
+    for (const item of chatItems()) {
+      expect(item.classList.contains('deleting')).toBe(true);
+      expect(item.textContent).toContain('削除中');
+    }
     expect(deletedIds()).toEqual(['c1']);
 
     releases[0]({ ok: true });
     await flush();
+    expect(chatItems()).toHaveLength(1);
+    expect(chatItems()[0].textContent).toContain('二件目の会話');
+    expect(chatItems()[0].classList.contains('deleting')).toBe(true);
     expect(deletedIds()).toEqual(['c1', 'c2']);
     releases[1]({ ok: true });
     await flush();
+    expect(chatItems()).toHaveLength(0);
     expect(deleteAllButtonIn(el)).toBeUndefined();
 
     await vi.advanceTimersByTimeAsync(60_000);
@@ -258,7 +279,7 @@ describe('delete all (chat list)', () => {
     expect(historyItems()).toHaveLength(2);
   });
 
-  it('hides every conversation, then restores the one that never deletes and reports it (fallback path)', async () => {
+  it('grays out every conversation, then restores the one that never deletes and reports it (fallback path)', async () => {
     deleteAllRequests.mockRejectedValue(new Error('unknown action'));
     deleteRequest.mockImplementation(async (token, id) => {
       if (id === 'c2') throw new Error('HTTP 500');
@@ -269,12 +290,16 @@ describe('delete all (chat list)', () => {
     await flush();
     confirmButton(confirmIn(el.querySelector('.list-actions')), 'すべて削除').click();
     await flush();
-    expect(chatItems()).toHaveLength(0);
+    // The row that deletes disappears; the failing one stays grayed out.
+    expect(chatItems()).toHaveLength(1);
+    expect(chatItems()[0].textContent).toContain('二件目の会話');
+    expect(chatItems()[0].classList.contains('deleting')).toBe(true);
 
     await vi.advanceTimersByTimeAsync(120_000);
     await flush();
     expect(chatItems()).toHaveLength(1);
     expect(chatItems()[0].textContent).toContain('二件目の会話');
+    expect(chatItems()[0].classList.contains('deleting')).toBe(false);
     expect(el.textContent).toContain('削除できなかった会話があります');
   });
 });
@@ -304,7 +329,9 @@ describe('delete all (translate history)', () => {
     expect(deleteAllButtonIn(history)).not.toBeUndefined();
   });
 
-  it('sends one server-side delete_all for the translate kind and leaves the chat list untouched', async () => {
+  it('grays out every history entry as 削除中 until the server-side delete_all answers, then removes them; the chat list stays untouched', async () => {
+    let releaseAll;
+    deleteAllRequests.mockImplementation(() => new Promise((resolve) => { releaseAll = resolve; }));
     await mountApp();
     const history = el.querySelector('.translate-history');
     deleteAllButtonIn(history).click();
@@ -314,6 +341,17 @@ describe('delete all (translate history)', () => {
     expect(deleteAllRequests).toHaveBeenCalledTimes(1);
     expect(deleteAllRequests).toHaveBeenCalledWith('dummy', 'translate');
     expect(deleteRequest).not.toHaveBeenCalled();
+    // The entries stay on screen, grayed out and disabled, until the
+    // server accepts the delete.
+    expect(historyItems()).toHaveLength(2);
+    for (const item of historyItems()) {
+      expect(item.classList.contains('deleting')).toBe(true);
+      expect(item.textContent).toContain('削除中');
+      expect(item.querySelector('button').disabled).toBe(true);
+    }
+
+    releaseAll({ ok: true, kind: 'translate', deleted: 2 });
+    await flush();
     expect(historyItems()).toHaveLength(0);
     expect(history.textContent).toContain('まだ翻訳履歴がありません');
 
@@ -357,12 +395,16 @@ describe('delete all (translate history)', () => {
     await flush();
     confirmButton(confirmIn(history), 'すべて削除').click();
     await flush();
-    expect(historyItems()).toHaveLength(0);
+    // The entry that deletes disappears; the failing one stays grayed out.
+    expect(historyItems()).toHaveLength(1);
+    expect(historyItems()[0].textContent).toContain('Hello, history.');
+    expect(historyItems()[0].classList.contains('deleting')).toBe(true);
 
     await vi.advanceTimersByTimeAsync(120_000);
     await flush();
     expect(historyItems()).toHaveLength(1);
     expect(historyItems()[0].textContent).toContain('Hello, history.');
+    expect(historyItems()[0].classList.contains('deleting')).toBe(false);
     expect(history.textContent).toContain('削除できなかった会話があります');
   });
 });
