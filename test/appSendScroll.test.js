@@ -1,5 +1,6 @@
-// 送信が成功したときだけ「最新へ」と同じ位置へ移る。失敗時・受信だけの
-// 更新では表示位置を維持する。全てダミーデータ。
+// 送信直後に「最新へ」と同じ位置へ移る (サーバーの受付は待たない)。
+// 失敗時は文が入力欄へ戻り、受信だけの更新では表示位置を維持する。
+// 全てダミーデータ。
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createApp } from 'vue';
 
@@ -112,8 +113,8 @@ function scrollUpAwayFromLatest(isAtBottom = () => false) {
   return () => { proto.getBoundingClientRect = orig; };
 }
 
-describe('scroll follows only a confirmed send', () => {
-  it('moves to the latest (like the 最新へ button) once a queued send is delivered', async () => {
+describe('scroll follows a send right away', () => {
+  it('moves to the latest (like the 最新へ button) right when a queued send starts', async () => {
     const pins = [];
     const unwatch = watchPins(pins);
     await openThread();
@@ -125,14 +126,14 @@ describe('scroll follows only a confirmed send', () => {
     const toLatest = () => el.querySelector('.to-latest');
     expect(toLatest()).toBeTruthy(); // 「↓ 最新へ」が出ている
     pins.length = 0;
-    answer.mockImplementation(async () => ({ ok: true, id: 'c1', status: 'pending', round: 2 }));
+    answer.mockImplementation(() => new Promise(() => {})); // サーバーの受付は保留
     result.mockImplementation(() => new Promise(() => {})); // 取り直しは保留
     setDraft('届いたら最新へ');
     await flush();
     el.querySelector('.composer .primary-btn').click();
     await flush();
     expect(answer).toHaveBeenCalledTimes(1);
-    // 送信が通ったので最新へピンされ、「↓ 最新へ」は消える。
+    // 受付を待たず、送信直後に最新へピンされ、「↓ 最新へ」は消える。
     expect(pins.length).toBeGreaterThan(0);
     expect(toLatest()).toBeFalsy();
     restore();
@@ -169,7 +170,7 @@ describe('scroll follows only a confirmed send', () => {
     }
   });
 
-  it('keeps the reading position when the send ultimately fails', async () => {
+  it('returns the text to the composer when the send ultimately fails', async () => {
     const pins = [];
     const unwatch = watchPins(pins);
     await openThread();
@@ -185,6 +186,9 @@ describe('scroll follows only a confirmed send', () => {
     await flush();
     el.querySelector('.composer .primary-btn').click();
     await flush();
+    // 結果が分かる前の送信直後に、最新へ移る。
+    expect(pins.length).toBeGreaterThan(0);
+    pins.length = 0;
     // 自動再送 (2s, 4s, 8s, 16s) を全部失敗させる。
     for (const ms of [2000, 4000, 8000, 16000]) {
       await vi.advanceTimersByTimeAsync(ms);
@@ -192,9 +196,8 @@ describe('scroll follows only a confirmed send', () => {
     }
     expect(answer).toHaveBeenCalledTimes(5);
     expect(el.textContent).toContain('送信できませんでした');
-    // 失敗ではスクロールせず、読んでいた位置 (最新ではない状態) を維持する。
-    expect(pins.length).toBe(0);
-    expect(toLatest()).toBeTruthy();
+    // 失敗した文は入力欄へ戻る。
+    expect(el.querySelector('.composer textarea').value).toBe('届かない文');
     restore();
     unwatch();
   });
