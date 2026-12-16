@@ -92,7 +92,7 @@ function groqContextMessages(newText) {
   for (const m of messages.value) {
     if (!m || typeof m.text !== 'string' || !m.text) continue;
     // 送信直後の仮表示 (今送る文そのもの) は末尾で足すので除く。
-    if (optimisticKey && `${m.round}|${m.direction}|${m.at}` === optimisticKey) continue;
+    if (isOptimisticOut(m)) continue;
     out.push({ role: m.direction === 'in' ? 'assistant' : 'user', content: m.text });
   }
   out.push({ role: 'user', content: newText });
@@ -481,7 +481,7 @@ function onComposerKeydown(e) {
   }
 }
 const sending = ref(false);
-let optimisticKey = ''; // 送信直後の仮表示のキー (showOptimisticOut)
+const optimisticKey = ref(''); // 送信直後の仮表示のキー (showOptimisticOut)
 // 文字数の上限。サーバー(ai-gas)と同じ値: Muse(メール経由)は4000字、
 // Instinct・Muse（Slack経由）と Groq は20000字。
 const PROMPT_LIMITS = { Muse: 4000, instinct: 20000, groq: 20000, 'muse-slack': 20000 };
@@ -720,8 +720,6 @@ const title = computed(() => {
   return threadTitle(forTitle, currentRequest.value?.created_at);
 });
 const isPending = computed(() => shouldPoll(currentStatus.value));
-const awaitingDelivery = computed(() => !!currentId.value && outboxEntries.value.some((job) =>
-  (job.kind === 'ask' ? job.tempId : job.id) === currentId.value));
 
 // 送信に失敗した会話 (キーは会話ID、新規は NEW_DRAFT_KEY) の、理由と
 // 送ろうとした内容。「再送」で同じ内容をもう一度送る。
@@ -742,6 +740,21 @@ function resendFailed() {
 // メモリ上の ref が実行中の正で、IndexedDB が使えない環境では
 // そのままメモリだけで動く (従来と同じ寿命)。
 const outboxEntries = ref([]);
+const outboxThreadId = (job) => job.kind === 'ask' ? job.tempId : job.id;
+const queuedSendsFor = (id) => outboxEntries.value.filter((job) => outboxThreadId(job) === id);
+const pendingSendStates = computed(() => new Map(queuedSendsFor(currentId.value).map((job) => [
+  messageKey({ ...job, direction: 'out' }), job.attempts ? '再送中' : '送信中',
+])));
+const awaitingDelivery = computed(() => pendingSendStates.value.size > 0
+  || (!!optimisticKey.value && messages.value.some(isOptimisticOut)));
+const waitingForReply = computed(() => isPending.value && !threadLoading.value
+  && !awaitingDelivery.value && !currentFailedSend.value);
+
+function outboxMessage(job) {
+  const msg = { round: job.round, direction: 'out', text: job.text, at: new Date(job.createdAt || Date.now()).toISOString() };
+  if (job.attachments?.length) msg.attachments = job.attachments;
+  return msg;
+}
 let outboxLoaded = false;
 let outboxLoadPromise = null;
 let outboxFlushing = false;
@@ -756,10 +769,8 @@ function persistOutbox() {
 // 見えないまま残るのを防ぐ。
 function seedOutboxEchoes() {
   for (const job of outboxEntries.value) {
-    const id = job.kind === 'ask' ? job.tempId : job.id;
-    const msg = { round: job.round, direction: 'out', text: job.text, at: new Date(job.createdAt || Date.now()).toISOString() };
-    if (job.attachments && job.attachments.length) msg.attachments = job.attachments;
-    addLocalMessages(id, [msg]);
+    const msg = outboxMessage(job);
+    addLocalMessages(outboxThreadId(job), [msg]);
     if (job.kind === 'ask' && !requests.value.some((r) => r.id === job.tempId)) {
       requests.value = [{
         id: job.tempId, engine: normalizeEngine(job.engine), status: 'pending',
@@ -1056,7 +1067,7 @@ function waitChip(r) {
   });
 }
 const threadWaitChip = computed(() => {
-  if (!currentId.value || !currentStatus.value) return null;
+  if (!currentId.value || !currentStatus.value || awaitingDelivery.value) return null;
   const outs = messages.value.filter((m) => m.direction === 'out' && m.at);
   const since = outs.length ? outs[outs.length - 1].at : (currentRequest.value?.last_activity_at || '');
   return waitStatus({
@@ -1095,12 +1106,16 @@ function renderReplyHtml(m) {
 // key は index ではなくメッセージの安定キー。位置で紐付けると
 // ポーリングのたびに全行を描き直すため、内容で紐付ける。
 const displayMessages = computed(() =>
-  withDateSeparators(messages.value.map((m) => ({
-    ...m,
-    key: messageKey(m),
-    text: m.direction === 'out' ? extractOriginalText(m.text) : m.text,
-    html: m.direction === 'in' ? renderReplyHtml(m) : null,
-  }))),
+  withDateSeparators(messages.value.map((m) => {
+    const key = messageKey(m);
+    return {
+      ...m,
+      key,
+      sendState: pendingSendStates.value.get(key) || (isOptimisticOut(m) ? '送信中' : ''),
+      text: m.direction === 'out' ? extractOriginalText(m.text) : m.text,
+      html: m.direction === 'in' ? renderReplyHtml(m) : null,
+    };
+  })),
 );
 
 // 返信の本文をコピーする。コピーできたら、そのボタンを少しの間
@@ -2157,7 +2172,7 @@ async function refreshThread({ replace = false, fast = false } = {}) {
     if (typeof data.engine === 'string') currentEngine.value = normalizeEngine(data.engine);
     if (typeof data.title === 'string') currentTitle.value = data.title;
     const merged = replace
-      ? mergeMessages([], data.messages)
+      ? mergeMessages(queuedSendsFor(targetId).map(outboxMessage), data.messages)
       : mergeMessages(messages.value, data.messages);
     // 内容が変わっていなければ配列を差し替えない。変化のない
     // ポーリングで表示全体 (Markdown 描画を含む) の再計算が
@@ -2596,12 +2611,6 @@ function addLocalMessages(id, msgs) {
   cacheThread(id, { ...(cached || { messages: [], status: '', title: '', engine: '' }), messages: mergeMessages(cached ? cached.messages : [], msgs) });
 }
 
-function appendLocalOut(text, round, attachments, id = currentId.value) {
-  const msg = { round, direction: 'out', text, at: new Date().toISOString() };
-  if (attachments && attachments.length) msg.attachments = attachments;
-  addLocalMessages(id, [msg]);
-}
-
 function appendLocalExchange(text, answerText, round, id = currentId.value) {
   const at = new Date().toISOString();
   addLocalMessages(id, [
@@ -2652,16 +2661,19 @@ async function tryDirectChat(text, candidate, seq) {
 
 // 送信した瞬間に、送信文を会話へ仮表示する (サーバーの応答を待たない)。
 // 応答が来たら仮表示を外して確定した内容に置き換え、失敗したら外す。
+function isOptimisticOut(m) {
+  return `${m.round}|${m.direction}|${m.at}` === optimisticKey.value;
+}
 function showOptimisticOut(text, attachments) {
   const msg = { round: nextRound(), direction: 'out', text, at: new Date().toISOString() };
   if (attachments && attachments.length) msg.attachments = attachments;
-  optimisticKey = `${msg.round}|out|${msg.at}`;
+  optimisticKey.value = `${msg.round}|out|${msg.at}`;
   messages.value = mergeMessages(messages.value, [msg]);
 }
 function dropOptimisticOut() {
-  if (!optimisticKey) return;
-  const key = optimisticKey;
-  optimisticKey = '';
+  const key = optimisticKey.value;
+  if (!key) return;
+  optimisticKey.value = '';
   messages.value = messages.value.filter((m) => `${m.round}|${m.direction}|${m.at}` !== key);
 }
 
@@ -2768,13 +2780,12 @@ async function send() {
       if (newEngine.value === 'groq') saveGroqModelPref(groqModel.value);
       noteSentInList(job.tempId, engine, text, round, 'pending');
       syncUrl(true);
-      appendLocalOut(text, round, outAtts, job.tempId);
     } else {
       job.id = currentId.value;
-      appendLocalOut(text, round, outAtts, job.id);
       noteSentInList(job.id, engine, text, round, 'pending');
     }
     clearDraftFor(sendKey);
+    addLocalMessages(outboxThreadId(job), [outboxMessage(job)]);
     outboxEntries.value = enqueueOutbox(outboxEntries.value, job);
     persistOutbox();
     void flushOutbox();
@@ -3514,9 +3525,11 @@ onBeforeUnmount(() => {
       <div v-else class="messages">
         <template v-for="(m, i) in displayMessages" :key="m.key">
         <div v-if="m.sep" class="date-sep" role="separator"><span>{{ m.sep }}</span></div>
-        <div class="bubble" :class="m.direction">
+        <div class="bubble" :class="[m.direction, { 'send-pending': m.sendState }]">
           <div v-if="m.html !== null" class="md-body" v-html="m.html"></div>
-          <template v-else>{{ m.text }}</template><span class="bubble-meta">{{ formatDateTime(m.at) }}</span>
+          <template v-else>{{ m.text }}</template><span class="bubble-meta">{{ formatDateTime(m.at) }}
+            <span v-if="m.sendState" class="status-chip pending bubble-send-status" role="status">{{ m.sendState }}</span>
+          </span>
           <div v-if="m.direction === 'in'" class="bubble-actions">
             <button class="bubble-quote" type="button" @click="quoteReply(m)">引用して返信</button>
             <button class="copy-btn" type="button" :aria-label="'この返信をコピー'" @click="copyReply(m, i)">{{ copiedIndex === i ? 'コピーしました' : 'コピー' }}</button>
@@ -3549,8 +3562,8 @@ onBeforeUnmount(() => {
         </div>
         </template>
       </div>
-      <p v-if="isPending && !threadLoading && !waitingStopped" class="pending-note"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>返信を待っています（目安1〜2分、最大10分）<button class="ghost-btn stop-wait" type="button" @click="stopWaiting">待つのをやめる</button></p>
-      <p v-else-if="isPending && !threadLoading" class="pending-note stopped">待つのをやめました。返信が届けば、ここに表示されます。<button class="ghost-btn stop-wait" type="button" @click="resumeWaiting">また待つ</button></p>
+      <p v-if="waitingForReply && !waitingStopped" class="pending-note"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>返信を待っています（目安1〜2分、最大10分）<button class="ghost-btn stop-wait" type="button" @click="stopWaiting">待つのをやめる</button></p>
+      <p v-else-if="waitingForReply" class="pending-note stopped">待つのをやめました。返信が届けば、ここに表示されます。<button class="ghost-btn stop-wait" type="button" @click="resumeWaiting">また待つ</button></p>
       <p v-if="currentStatus === 'timeout' && !threadLoading" class="error">返信がまだ届いていません。届き次第、ここに表示されます。</p>
       <div v-if="!currentId" class="engine-toggle" role="group" aria-label="相手のAIを選ぶ">
         <button
@@ -3586,12 +3599,7 @@ onBeforeUnmount(() => {
              開くと fixed の bottom はレイアウトビューポート基準のまま
              (見た目の中央に浮いて入力欄に重なる) ため、sticky の
              composer 直上に絶対配置する。 -->
-        <!-- 送信中は、スクロール位置に関係なく入力欄の上に状態を出す。
-             受付確認までは画面を動かさない決まりのため、最下部から離れて
-             いると本文末尾の注意文が見えず、送信が無反応に見える。
-             状態表示だけの追加で、自動スクロールの条件は変えない。 -->
-        <p v-if="awaitingDelivery && !threadLoading" class="send-pending-pill" role="status">サーバーの受け付けをまだ確認できていません。</p>
-        <button v-if="!atLatest && displayMessages.length > 0" class="to-latest" :class="{ raised: awaitingDelivery && !threadLoading }" type="button" aria-label="最新へ" @click="scrollToLatest">↓ 最新へ</button>
+        <button v-if="!atLatest && displayMessages.length > 0" class="to-latest" type="button" aria-label="最新へ" @click="scrollToLatest">↓ 最新へ</button>
         <div v-if="canAttach && attachments.length" class="attach-preview">
           <div
             v-for="a in attachments"
