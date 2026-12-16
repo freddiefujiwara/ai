@@ -23,6 +23,7 @@ import { loadEnginePref, saveEnginePref } from './lib/engine.js';
 import { GROQ_MODELS, loadGroqModelPref, saveGroqModelPref } from './lib/model.js';
 import { threadIdFromPath, listPath, parseRoutePath, parseRouteQuery, buildRouteUrl, parseShareTokenHash } from './lib/route.js';
 import { loadSeen, saveSeen, seedSeen, markSeen, pruneSeen, unreadIds } from './lib/seen.js';
+import { prefetchTargets, prunePrefetchMarkers } from './lib/prefetch.js';
 import { renderMarkdown } from './lib/markdown.js';
 import { buildReloadUrl, detectNewVersion } from './lib/versionCheck.js';
 import { saveDrafts, takeDrafts, clearDrafts } from './lib/draft.js';
@@ -1400,6 +1401,7 @@ function signOut() {
   requests.value = [];
   listLoadedOnce.value = false;
   threadCache.clear();
+  prefetchedMarkers = new Map();
   clearLocalThreads().catch(() => {});
   clearLocalList().catch(() => {});
   resetGroqClient();
@@ -1446,6 +1448,55 @@ function applyList(data) {
   } else {
     seenMap.value = pruneSeen(seenMap.value, requests.value);
     saveSeen(seenMap.value);
+  }
+  // 未読の新着マークが付いた会話は、この時点で本文を裏取得して
+  // キャッシュに載せる。クリック時に古い内容しか出ず、あとから
+  // 新着が届く待ち時間をなくすため。
+  prefetchUnreadReplies();
+}
+
+// 未読を検出して取得に回した印 (id -> marker)。同じ印は取り直さず、
+// 新しい返信で印が変わったら取り直す。取得に失敗したら印を外し、
+// 次の一覧更新で再度試す。
+let prefetchedMarkers = new Map();
+
+function prefetchUnreadReplies() {
+  const candidate = session.value;
+  if (!candidate) return;
+  prefetchedMarkers = prunePrefetchMarkers(prefetchedMarkers, requests.value);
+  const targets = prefetchTargets(requests.value, seenMap.value || {}, prefetchedMarkers, currentId.value);
+  for (const t of targets) {
+    if (isTempId(t.id)) continue;
+    prefetchedMarkers.set(t.id, t.marker);
+    void prefetchThread(candidate, t);
+  }
+}
+
+async function prefetchThread(candidate, target) {
+  try {
+    // 一覧で未読が付いた = サーバー側は返信を保持済み。保存済みの
+    // 内容だけを速く取る (collect=false): 返信取り込みを待つ重い
+    // 読み出しは開いたときの詳細側に任せ、ここは軽く済ませる。
+    const data = await result(candidate.token, target.id, { collect: false });
+    if (session.value !== candidate) return;
+    // 取得中にその会話が開かれていたら、画面への反映は詳細側の
+    // 取得に任せる (ここではキャッシュを触らない)。
+    if (view.value === 'thread' && currentId.value === target.id) return;
+    const cached = threadCache.get(target.id);
+    const merged = cached
+      ? mergeMessages(cached.messages, data.messages)
+      : mergeMessages([], data.messages);
+    cacheThread(target.id, {
+      messages: merged,
+      status: data.status || (cached && cached.status) || '',
+      title: (typeof data.title === 'string' && data.title) || (cached && cached.title) || '',
+      engine: normalizeEngine(data.engine || (cached && cached.engine) || target.engine),
+    });
+  } catch (e) {
+    // 失敗した分は印を外して次の一覧更新で取り直す。認証切れだけは
+    // 従来どおりサインイン画面へ倒す。
+    prefetchedMarkers.delete(target.id);
+    handleAuthFailure(e, candidate);
   }
 }
 

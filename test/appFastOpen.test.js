@@ -43,7 +43,10 @@ beforeEach(() => {
     'ai:session:v1',
     JSON.stringify({ token: 'dummy', role: 'owner', expiresAt: '2999-01-01T00:00:00.000Z' }),
   );
-  localStorage.setItem('ai:seen:v1', '{}');
+  // The fixture conversation is already seen: these tests are about
+  // the open/send flow, not the unread-reply prefetch (which would
+  // otherwise add its own result() call for an unread reply).
+  localStorage.setItem('ai:seen:v1', JSON.stringify({ c1: { repliedRound: 1 } }));
   document.body.innerHTML = '';
   el = document.createElement('div');
   document.body.appendChild(el);
