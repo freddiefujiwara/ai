@@ -23,7 +23,7 @@
 // でハッシュを消す。share セグメント自体も会話IDと衝突しない
 // よう予約語に含める。
 //
-// <engine> は muse | groq | instinct | muse-slack、<modelKey> は Groq モデルの短縮キー
+// <engine> は muse | groq | instinct | muse-slack | duet、<modelKey> は Groq モデルの短縮キー
 // (model.js の groqModelToKey / groqModelFromKey)。モデルは
 // エンジンが groq のときだけ付く。
 //
@@ -85,8 +85,8 @@ export function threadIdFromPath(pathname, base) {
 // 旧クエリ共通)、書き出しは常に 'muse' にそろえる。開いた URL
 // に旧表記が残っていれば、App.vue の syncUrl が表示直後に
 // 'muse' のパスへ replaceState で置き換える。
-const ENGINE_TO_URL_SEGMENT = { Muse: 'muse', groq: 'groq', instinct: 'instinct', 'muse-slack': 'muse-slack' };
-const ENGINE_FROM_URL_SEGMENT = { muse: 'Muse', groq: 'groq', instinct: 'instinct', 'muse-slack': 'muse-slack', claude: 'Muse' };
+const ENGINE_TO_URL_SEGMENT = { Muse: 'muse', groq: 'groq', instinct: 'instinct', 'muse-slack': 'muse-slack', duet: 'duet' };
+const ENGINE_FROM_URL_SEGMENT = { muse: 'Muse', groq: 'groq', instinct: 'instinct', 'muse-slack': 'muse-slack', duet: 'duet', claude: 'Muse' };
 
 export function engineToParam(engine) {
   return ENGINE_TO_URL_SEGMENT[engine] || 'muse';
@@ -173,7 +173,7 @@ export function parseRoutePath(pathname, base) {
       restSegs = tail.slice(1);
     }
     const eng = parseEngineSegments(restSegs);
-    return eng ? { ...EMPTY_ROUTE, view: 'translate', from, to, ...eng } : { ...EMPTY_ROUTE };
+    return eng ? { ...EMPTY_ROUTE, view: 'translate', from, to, ...eng, engine: eng.engine === 'duet' ? null : eng.engine } : { ...EMPTY_ROUTE };
   }
   if (isThreadId(head)) {
     const eng = parseEngineSegments(tail);
@@ -207,7 +207,7 @@ export function buildRouteUrl({
   const v = ROUTE_VIEWS.includes(view) ? view : 'translate';
   if (v === 'new') return `${b}new/${engineSegments(engine, model).join('/')}`;
   const pair = `${parseFromParam(from) || TRANSLATE_SOURCE_AUTO}-${parseToParam(to) || 'en'}`;
-  return `${b}translate/${pair}/${engineSegments(engine, model).join('/')}`;
+  return `${b}translate/${pair}/${engineSegments(engine === 'duet' ? 'groq' : engine, model).join('/')}`;
 }
 
 // 一時アクセスリンクのハッシュ断片 (#share=<token>) から token

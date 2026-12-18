@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
+import { ref, shallowRef, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
 import TranslateHistory from './components/TranslateHistory.vue';
 import { GOOGLE_CLIENT_ID, API_URL } from './config.js';
 import { loadSession, saveSession, clearSession } from './lib/session.js';
@@ -43,6 +43,9 @@ const BASE_URL = import.meta.env.BASE_URL;
 const appBase = listPath(BASE_URL);
 
 const session = ref(null);
+// Never cache a capability across sessions or infer it from a URL.
+const duetSession = shallowRef(null);
+const duetAvailable = computed(() => !!session.value && duetSession.value === session.value);
 // キャッシュを表示できる状態と、送信可能な状態を分ける。
 // 保存済みの期限だけでなく、同じセッションのサーバー応答を使う。
 const sessionCheck = ref('checking');
@@ -50,6 +53,7 @@ const sessionConfirmedAt = ref(null);
 const SESSION_CONFIRM_MAX_MS = 60_000;
 let sessionCheckEpoch = 0;
 function resetSessionCheck() {
+  duetSession.value = null;
   sessionCheckEpoch += 1;
   sessionCheck.value = 'checking';
   sessionConfirmedAt.value = null;
@@ -199,6 +203,14 @@ const currentEngine = ref('Muse'); // 既存会話用 (サーバー値で上書�
 const newEngine = ref('instinct');
 try { newEngine.value = loadEnginePref(); } catch { /* 既定の Instinct */ }
 const effectiveEngine = computed(() => (currentId.value ? currentEngine.value : newEngine.value));
+const chatOptions = {
+  'muse-slack': { label: 'Muse', note: 'Slack経由・作業向き' },
+  instinct: { label: 'Instinct', note: 'Slack経由・作業向き' },
+  groq: { label: 'Groq', note: '即時応答' },
+  duet: { label: 'Duet', note: 'Claude Duet・Slack経由' },
+};
+const chatOptionKeys = computed(() => duetAvailable.value
+  ? ['muse-slack', 'instinct', 'groq', 'duet'] : ['instinct', 'muse-slack', 'groq']);
 // Groq のモデル選択。チャットと翻訳パネルで共有し、エンジンの
 // 好みと同じく端末に覚える (送信時に保存)。サーバー側の許可
 // リスト外は送っても既定に倒れる。
@@ -239,7 +251,8 @@ const composerPlaceholder = computed(() =>
   effectiveEngine.value === 'groq' ? 'Groqへの質問を書く（即時応答）'
     : effectiveEngine.value === 'instinct' ? 'Instinctへの依頼を書く（Slack経由）'
       : effectiveEngine.value === 'muse-slack' ? 'Museへの依頼を書く（Slack経由）'
-        : 'Museへの依頼を書く');
+        : effectiveEngine.value === 'duet' ? 'Duetへの依頼を書く（Slack経由）'
+          : 'Museへの依頼を書く');
 // 翻訳パネル (DeepL 式の専用画面)。原文・訳先・訳文と実行状態を
 // ここに持ち、Groq のときはブラウザから Groq を直接呼んで即時に
 // 表示し、裏で ai-gas に登録して会話履歴に残す (直接経路が使え
@@ -340,7 +353,7 @@ watch([view, currentId], () => { void nextTick(resizeComposer); });
 
 async function addAttachmentFiles(files) {
   nowMs.value = Date.now();
-  if (!canSend.value) return;
+  if (!canSendChat.value) return;
   attachError.value = '';
   for (const file of files) {
     if (attachments.value.length >= ATTACH_MAX_COUNT) {
@@ -484,7 +497,7 @@ const sending = ref(false);
 const optimisticKey = ref(''); // 送信直後の仮表示のキー (showOptimisticOut)
 // 文字数の上限。サーバー(ai-gas)と同じ値: Muse(メール経由)は4000字、
 // Instinct・Muse（Slack経由）と Groq は20000字。
-const PROMPT_LIMITS = { Muse: 4000, instinct: 20000, groq: 20000, 'muse-slack': 20000 };
+const PROMPT_LIMITS = { Muse: 4000, instinct: 20000, groq: 20000, 'muse-slack': 20000, duet: 20000 };
 const activeEngine = computed(() => normalizeEngine(currentId.value ? currentEngine.value : newEngine.value));
 const draftLimit = computed(() => PROMPT_LIMITS[activeEngine.value] || 4000);
 const draftLength = computed(() => draft.value.trim().length);
@@ -667,7 +680,7 @@ watch(groqModel, () => {
 // に倒す。
 function applyTranslateRoute(route) {
   // 旧URLのメール経由指定は Muse（Slack経由）へ倒す (UIから削除済み)。
-  translateEngine.value = route.engine === 'Muse' ? 'muse-slack' : (route.engine || 'groq');
+  translateEngine.value = route.engine === 'Muse' ? 'muse-slack' : (route.engine === 'duet' ? 'groq' : (route.engine || 'groq'));
   translateSource.value = route.from || TRANSLATE_SOURCE_AUTO;
   translateTarget.value = route.to || 'en';
   if (route.model) {
@@ -727,7 +740,7 @@ const failedSends = ref({});
 const currentFailedSend = computed(() => failedSends.value[currentId.value || NEW_DRAFT_KEY] || null);
 function resendFailed() {
   const f = currentFailedSend.value;
-  if (!f || sending.value || !canSend.value) return;
+  if (!f || sending.value || !canSendChat.value) return;
   draft.value = f.text;
   attachments.value = f.atts;
   void send();
@@ -801,10 +814,16 @@ async function resumeOutbox() {
   void resumeDeletes();
 }
 
+function sendableOutboxEntries() {
+  // A blocked Duet job remains queued without preventing other engines from sending.
+  return duetAvailable.value ? outboxEntries.value
+    : outboxEntries.value.filter((job) => job.engine !== 'duet');
+}
+
 function scheduleOutboxWake() {
   if (outboxWakeTimer) { clearTimeout(outboxWakeTimer); outboxWakeTimer = null; }
   if (!canSend.value) return;
-  const wait = nextOutboxWakeMs(outboxEntries.value);
+  const wait = nextOutboxWakeMs(sendableOutboxEntries());
   if (wait === null) return;
   outboxWakeTimer = setTimeout(() => { outboxWakeTimer = null; void flushOutbox(); }, wait);
 }
@@ -824,7 +843,7 @@ async function flushOutbox() {
     while (session.value === candidate) {
       nowMs.value = Date.now();
       if (!canSend.value) break;
-      const due = dueOutboxEntries(outboxEntries.value);
+      const due = dueOutboxEntries(sendableOutboxEntries());
       if (!due.length) break;
       const action = await processOutboxJob(due[0], candidate);
       if (action === 'stop') break;
@@ -840,9 +859,11 @@ async function flushOutbox() {
 }
 
 async function processOutboxJob(job, candidate) {
+  if (job.engine === 'duet' && !duetAvailable.value) return 'stop';
   try {
     const opts = {};
     if (job.engine === 'groq' && job.model) opts.model = job.model;
+    if (job.engine === 'duet' && job.kind === 'answer') opts.engine = 'duet';
     if (job.attachments && job.attachments.length) opts.attachments = job.attachments.map((a) => ({ fileId: a.fileId }));
     const data = job.kind === 'ask'
       ? await ask(candidate.token, job.text, job.engine, opts)
@@ -1040,6 +1061,8 @@ const sessionExpired = computed(() => {
 const canSend = computed(() => !!session.value && !shareExchanging.value && !sessionExpired.value
   && sessionConfirmedAt.value !== null && nowMs.value - sessionConfirmedAt.value < SESSION_CONFIRM_MAX_MS
   && nowMs.value >= sessionConfirmedAt.value);
+const canSendChat = computed(() => canSend.value
+  && (effectiveEngine.value !== 'duet' || duetAvailable.value));
 const sendCheckText = computed(() => {
   if (canSend.value || sessionExpired.value) return '';
   if (shareExchanging.value) return 'ログイン状態を更新しています。';
@@ -1530,6 +1553,7 @@ async function loadList({ background = false } = {}) {
     const data = await listRequests(candidate.token);
     if (session.value !== candidate || sessionCheckEpoch !== epoch) return false;
     if (data?.ok !== true || !Array.isArray(data.requests)) throw new Error('api_error');
+    duetSession.value = data.capabilities?.duet === true ? candidate : null;
     applyList(data);
     confirmSession(candidate, epoch);
     listLoadedOnce.value = true;
@@ -1538,6 +1562,7 @@ async function loadList({ background = false } = {}) {
     if (session.value !== candidate || sessionCheckEpoch !== epoch || handleAuthFailure(e, candidate)) return false;
     sessionCheck.value = 'failed';
     sessionConfirmedAt.value = null;
+    duetSession.value = null;
     if (!background) listError.value = '会話一覧を取得できませんでした。';
     return false;
   } finally {
@@ -2677,7 +2702,7 @@ async function send() {
   const text = draft.value.trim();
   if (!text || sending.value || attachmentsUploading.value) return;
   nowMs.value = Date.now();
-  if (!canSend.value) return;
+  if (!canSendChat.value) return;
   if (text.length > draftLimit.value) {
     threadError.value = `${draftLimit.value.toLocaleString('ja-JP')}字を超えています。分けて送ってください。`;
     return;
@@ -2688,7 +2713,7 @@ async function send() {
   if (!outboxLoaded) {
     await ensureOutboxLoaded();
     nowMs.value = Date.now();
-    if (!canSend.value || sending.value || session.value !== candidate || sendSeq !== threadLoadSeq
+    if (!canSendChat.value || sending.value || session.value !== candidate || sendSeq !== threadLoadSeq
       || currentDraftKey() !== sendKey || draft.value.trim() !== text) return;
   }
   const outAtts = canAttach.value
@@ -3491,7 +3516,7 @@ onBeforeUnmount(() => {
       <p v-if="currentDeleting" class="meta deleting-note" role="status">この会話は削除中です。サーバーで削除され次第、一覧から消えます。</p>
       <div v-if="currentFailedSend" class="send-failed" role="alert">
         <p class="send-failed-text"><strong>送信できませんでした。</strong>{{ currentFailedSend.reason }}<template v-if="!currentFailedSend.tooLong"> 入力欄には文を残してあります。</template></p>
-        <button v-if="!currentFailedSend.tooLong" class="primary-btn send-retry" type="button" :disabled="!canSend || sending || threadLoading" @click="resendFailed">再送</button>
+        <button v-if="!currentFailedSend.tooLong" class="primary-btn send-retry" type="button" :disabled="!canSendChat || sending || threadLoading" @click="resendFailed">再送</button>
       </div>
       <div v-if="threadLoading" class="meta thread-loading" role="status" aria-busy="true">
         <p class="loading-line"><span class="spinner"></span>会話を読み込んでいます…</p>
@@ -3544,26 +3569,14 @@ onBeforeUnmount(() => {
       <p v-if="currentStatus === 'timeout' && !threadLoading" class="error">返信がまだ届いていません。届き次第、ここに表示されます。</p>
       <div v-if="!currentId" class="engine-toggle" role="group" aria-label="相手のAIを選ぶ">
         <button
+          v-for="engine in chatOptionKeys"
+          :key="engine"
           type="button"
           class="engine-option"
-          :class="{ active: newEngine === 'instinct' }"
-          :aria-pressed="newEngine === 'instinct'"
-          @click="newEngine = 'instinct'"
-        >Instinct<span class="engine-note">Slack経由・作業向き</span></button>
-        <button
-          type="button"
-          class="engine-option"
-          :class="{ active: newEngine === 'muse-slack' }"
-          :aria-pressed="newEngine === 'muse-slack'"
-          @click="newEngine = 'muse-slack'"
-        >Muse<span class="engine-note">Slack経由・作業向き</span></button>
-        <button
-          type="button"
-          class="engine-option"
-          :class="{ active: newEngine === 'groq' }"
-          :aria-pressed="newEngine === 'groq'"
-          @click="newEngine = 'groq'"
-        >Groq<span class="engine-note">即時応答</span></button>
+          :class="{ active: newEngine === engine }"
+          :aria-pressed="newEngine === engine"
+          @click="newEngine = engine"
+        >{{ chatOptions[engine].label }}<span class="engine-note">{{ chatOptions[engine].note }}</span></button>
       </div>
       <div v-if="effectiveEngine === 'groq'" class="model-select-row">
         <label class="model-select-label" for="chat-model-select">モデル</label>
@@ -3592,6 +3605,7 @@ onBeforeUnmount(() => {
             <button type="button" class="attach-remove" :aria-label="a.name + ' の添付を取り消す'" @click="removeAttachment(a)">×</button>
           </div>
         </div>
+        <p v-if="effectiveEngine === 'duet' && !duetAvailable" class="meta" role="status">Duetの接続を確認できないため送信できません。入力した文は残ります。</p>
         <p v-if="attachError" class="error attach-error" role="status">{{ attachError }}</p>
         <p v-if="sessionExpired" class="error" role="alert">ログインの有効期限が切れています。ログアウトして、もう一度ログインしてから送信してください。入力した文は残ります。</p>
         <div v-else-if="sendCheckText" class="meta">
@@ -3606,7 +3620,7 @@ onBeforeUnmount(() => {
             class="ghost-btn attach-btn"
             aria-label="画像や動画を添付"
             title="画像や動画を添付 (4件まで・動画は1本100MBまで)"
-            :disabled="!canSend || sending || threadLoading || attachments.length >= ATTACH_MAX_COUNT"
+            :disabled="!canSendChat || sending || threadLoading || attachments.length >= ATTACH_MAX_COUNT"
             @click="onAttachButtonClick"
           ><svg class="attach-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg></button>
           <input
@@ -3624,7 +3638,7 @@ onBeforeUnmount(() => {
           </label>
           <span v-if="isWide" class="enter-hint">{{ enterSends ? 'Shift+Enterで改行' : 'Ctrl/⌘+Enterで送信' }}</span>
           <span v-if="draftLength > 0" class="draft-count" :class="{ over: draftTooLong }" role="status">{{ draftLength.toLocaleString('ja-JP') }} / {{ draftLimit.toLocaleString('ja-JP') }}<template v-if="draftTooLong">(超過。分けて送ってください)</template></span>
-          <button class="primary-btn" type="submit" :disabled="!canSend || sending || threadLoading || attachmentsUploading || !draft.trim() || draftTooLong">{{ sending ? '送信中…' : '送信' }}</button>
+          <button class="primary-btn" type="submit" :disabled="!canSendChat || sending || threadLoading || attachmentsUploading || !draft.trim() || draftTooLong">{{ sending ? '送信中…' : '送信' }}</button>
         </div>
       </form>
     </div>
