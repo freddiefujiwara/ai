@@ -211,17 +211,50 @@ describe('group chat v1', () => {
       action: 'group_send', sessionToken, groupId: book.id,
       clientMessageId: expect.any(String), text: PERSON_TEXT, attachments: [{ fileId: 'drive-123' }],
     }, { retries: 0 });
-    expect(host.textContent).toContain('Muse：返信待ち');
+    expect(host.textContent).not.toContain('Muse：返信待ち');
+    expect(host.querySelector('.pending-note')?.textContent).toContain('返信を待っています（目安1〜2分、最大10分）');
+    expect(host.querySelector('.thread-status')?.textContent).toContain('返信待ち');
     expect(host.querySelector('.bubble a')?.rel).toBe('noopener noreferrer');
     expect(host.querySelector('.bubble a')?.href).toBe('https://lh3.googleusercontent.com/d/drive-123');
     await vi.advanceTimersByTimeAsync(15000);
-    expect(host.textContent).toContain('Muse：受付済み');
+    expect(host.querySelector('.pending-note')).toBeTruthy();
     await vi.advanceTimersByTimeAsync(15000);
-    expect(host.textContent).toContain('Muse：返信あり・完了未確認');
+    expect(host.querySelector('.pending-note')).toBeTruthy();
     await vi.advanceTimersByTimeAsync(15000);
-    expect(host.textContent).toContain('Muse：回答済み');
+    expect(host.querySelector('.pending-note')).toBeNull();
+    expect(host.querySelector('.thread-status')?.textContent).toContain('返信あり');
     expect(host.textContent).toContain('回答本文');
     expect(host.querySelectorAll('.bubble')).toHaveLength(2);
+  });
+
+  it('DM parity: optimistic 送信中 bubble, composer cleared, enter toggle shown', async () => {
+    let release;
+    let sentMsg = null;
+    mockApi({
+      read: () => ({ messages: [...messages('muse', '前の返信'), ...(sentMsg ? [sentMsg] : [])] }),
+      send: (body) => new Promise((resolve) => {
+        release = () => {
+          sentMsg = messages('user', body.text, {
+            clientMessageId: body.clientMessageId,
+            deliveries: [{ recipient: 'muse', state: 'sent' }],
+          })[0];
+          resolve(sentMsg);
+        };
+      }),
+    });
+    await mount('/ai/book/group');
+    expect(host.querySelector('.enter-toggle')).toBeTruthy();
+    enter('group-message', '@Muse 元気ですか');
+    submit('.composer');
+    await settle();
+    const bubble = [...host.querySelectorAll('.bubble.out')].at(-1);
+    expect(bubble.textContent).toContain('@Muse 元気ですか');
+    expect(bubble.querySelector('.bubble-send-status')?.textContent).toBe('送信中');
+    expect(host.querySelector('#group-message').value).toBe('');
+    release();
+    await settle();
+    expect(host.querySelector('.bubble-send-status')).toBeNull();
+    expect(host.querySelector('.pending-note')?.textContent).toContain('返信を待っています');
   });
 
   it('does not resend an unknown transport outcome except with the same ID after a deliberate check', async () => {
