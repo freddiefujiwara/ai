@@ -3215,10 +3215,16 @@ onMounted(async () => {
   webMcpController = registerWebMcpTools(createWebMcpTools({
     getSession: () => session.value,
     getSeen: () => seenMap.value,
-    // WebMCP からの送信・削除を画面にも反映する (開いている会話を
+    // WebMCP からの送信・削除・名前変更を画面にも反映する (開いている会話を
     // 消した場合は一覧へ戻る。applyDeletedLocally が面倒を見る)。
-    onChange: ({ type, id }) => {
+    onChange: ({ type, id, title }) => {
       if (type === 'delete' && id) applyDeletedLocally(id);
+      if (type === 'rename' && id) {
+        // 画面の「名前を変更」と同じく、一覧と開いている会話の名前を直す。
+        const entry = requests.value.find((r) => r.id === id);
+        if (entry) entry.title = title || '';
+        if (currentId.value === id) currentTitle.value = title || '';
+      }
       void refreshListInBackground();
     },
   }));

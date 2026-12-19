@@ -1,6 +1,8 @@
 // WebMCP のツール定義。ログイン中の既存セッションを使う。
 // 読み取りは投稿・返信取り込み・既読化をせず、画面も変更しない。
-// 送信・削除は別ツールで、成功したら onChange で画面の一覧を更新する。
+// 送信・削除・名前変更は別ツールで、成功したら onChange で画面の一覧を更新する。
+// どのツールも、呼ばれた時点と結果を返す直前の両方でログイン状態を確かめ、
+// 途中でログアウト・期限切れ・別のログインへの切り替えがあれば結果を返さない。
 // AI の返信は他者 (モデル) が書いた文章なので untrustedContentHint を付ける。
 import * as defaultApi from './lib/api.js';
 import * as defaultGroupApi from './lib/groupChat.js';
@@ -21,13 +23,14 @@ function clampLimit(value, fallback, max) {
   return Number.isFinite(n) && n > 0 ? Math.min(n, max) : fallback;
 }
 
-async function groupConversation(read, token, id, cursor, max) {
+async function groupConversation(read, token, id, cursor, max, alive = () => true) {
   const messages = [];
   const seen = new Set();
   let page;
   // Slack returns ascending pages. Bound the work of one call and return a
   // continuation cursor when more history is available.
   for (let n = 0; n < 4; n += 1) {
+    if (!alive()) throw new Error(SESSION_CHANGED_CODE);
     seen.add(cursor);
     page = await read(token, id, cursor);
     if (page?.group?.id !== id || !Array.isArray(page.messages)) throw new Error('invalid group snapshot');
@@ -56,14 +59,21 @@ async function groupConversation(read, token, id, cursor, max) {
   };
 }
 
+// 実行中にログインが変わったことを示す内部のエラーコード。
+const SESSION_CHANGED_CODE = 'webmcp: session changed';
+const SESSION_CHANGED = { error: 'The sign-in on the page ended or changed while the tool was running, so nothing is returned. Sign in on the page again.' };
+const SESSION_CHANGED_AFTER_WRITE = { error: 'The sign-in on the page ended or changed while the tool was running. The change may already have been made; sign in on the page again and check with list_conversations or get_conversation before retrying.' };
+
 function failure(err, what) {
   const message = String((err && err.message) || '');
+  if (message === SESSION_CHANGED_CODE) return SESSION_CHANGED;
   if (message === 'unauthorized') return { error: 'The session has expired. Sign in on the page again.' };
   return { error: `Could not load ${what}${message ? ` (${message})` : ''}.` };
 }
 
 function writeFailure(err, what) {
   const message = String((err && err.message) || '');
+  if (message === SESSION_CHANGED_CODE) return SESSION_CHANGED;
   if (message === 'unauthorized') return { error: 'The session has expired. Sign in on the page again.' };
   return { error: `Could not ${what}${message ? ` (${message})` : ''}.` };
 }
@@ -82,16 +92,33 @@ function freshId() {
 }
 
 const NOT_SIGNED_IN = { error: 'Not signed in. Sign in on the page (Google or a share link) first.' };
+export const WEBMCP_TITLE_LIMIT = 200;
+
+// expiresAt を過ぎたセッションはログインしていない扱いにする。
+function isExpired(session, now) {
+  if (!session || !session.expiresAt) return false;
+  const exp = Date.parse(session.expiresAt);
+  return !Number.isNaN(exp) && exp <= now;
+}
 
 // getSession: () => { token } | null (App.vue の session.value)
 // getSeen: () => 端末の既読記録 (App.vue の seenMap.value)。未読の判定だけに使う。
 export function createWebMcpTools({
   getSession, getSeen = () => ({}), api = defaultApi,
   groupApi = defaultGroupApi, onChange = null, readGroup = readGroupSnapshot,
+  now = () => Date.now(),
 } = {}) {
   const tokenOf = () => {
     const session = typeof getSession === 'function' ? getSession() : null;
-    return session && typeof session.token === 'string' && session.token ? session.token : '';
+    if (!session || typeof session.token !== 'string' || !session.token) return '';
+    return isExpired(session, now()) ? '' : session.token;
+  };
+  // 呼ばれた時点と同じログインが続いているか。
+  const stillSignedIn = (token) => Boolean(token) && tokenOf() === token;
+  // 画面の更新は、同じログインが続いているときだけ行う (別アカウントの一覧を混ぜない)。
+  const notify = (token, event) => {
+    if (typeof onChange !== 'function' || !stillSignedIn(token)) return;
+    try { onChange(event); } catch { /* 画面更新の失敗で結果を変えない */ }
   };
   const summary = (r, unread) => ({
     id: r.id,
@@ -104,7 +131,7 @@ export function createWebMcpTools({
     last_activity_at: r.last_activity_at || null,
   });
 
-  return [
+  const tools = [
     {
       name: 'list_conversations',
       description: 'List individual and group chat conversations, newest first: id, title, engine, status (pending = waiting for a reply) and whether a reply is unread on this device. Optional text filter on title and first message.',
@@ -202,14 +229,15 @@ export function createWebMcpTools({
           // collect: false = 保存済みの内容だけを読む速い読み出し (Slack の返信取り込みを起こさない)。
           const max = clampLimit(input.max_messages, 30, 100);
           const cursor = typeof input.cursor === 'string' ? input.cursor.trim() : '';
-          if (cursor) return await groupConversation(readGroup, token, id, cursor, max);
+          const alive = () => stillSignedIn(token);
+          if (cursor) return await groupConversation(readGroup, token, id, cursor, max, alive);
           let data;
           try {
             data = await api.result(token, id, { collect: false });
           } catch (err) {
             if (err?.message !== 'request not found' || !/^[A-Za-z0-9_-]{12,80}$/.test(id)) throw err;
             try {
-              return await groupConversation(readGroup, token, id, '', max);
+              return await groupConversation(readGroup, token, id, '', max, alive);
             } catch (groupError) {
               // Preserve the old not-found result on older backends or for a missing group.
               if (!['unknown action', 'group not found', 'group chat is not configured'].includes(groupError?.message)) throw groupError;
@@ -303,6 +331,8 @@ export function createWebMcpTools({
               const found = normalizeRequests(data && data.requests).find((r) => r.id === conversationId);
               if (found) engine = found.engine;
             } catch { /* 一覧が読めなくても通常の続き送信を試す */ }
+            // 一覧を待つあいだにログインが変わったら送らない。
+            if (!stillSignedIn(token)) return SESSION_CHANGED;
             if (engine === 'group') {
               await groupApi.sendGroup(token, conversationId, { clientMessageId: freshId(), text, attachments: [] });
               out = { id: conversationId, engine: 'group', status: 'pending' };
@@ -317,6 +347,8 @@ export function createWebMcpTools({
               const created = await groupApi.createGroup(token, title, freshId());
               const groupId = created && created.group && created.group.id;
               if (!groupId) return { error: 'Could not create the group conversation.' };
+              // 作成を待つあいだにログインが変わったら最初の発言は送らない。
+              if (!stillSignedIn(token)) return SESSION_CHANGED_AFTER_WRITE;
               await groupApi.sendGroup(token, groupId, { clientMessageId: freshId(), text, attachments: [] });
               out = { id: groupId, engine: 'group', status: 'pending' };
             } else {
@@ -324,7 +356,7 @@ export function createWebMcpTools({
               out = { id: (data && data.id) || null, engine, status: (data && data.status) || 'pending' };
             }
           }
-          if (typeof onChange === 'function') { try { onChange({ type: 'post', id: out.id }); } catch { /* 画面更新の失敗で送信結果を変えない */ } }
+          notify(token, { type: 'post', id: out.id });
           return out;
         } catch (err) {
           return writeFailure(err, 'send the message');
@@ -349,12 +381,63 @@ export function createWebMcpTools({
         if (!id) return { error: 'conversation_id is required.' };
         try {
           await api.deleteRequest(token, id);
-          if (typeof onChange === 'function') { try { onChange({ type: 'delete', id }); } catch { /* 同上 */ } }
+          notify(token, { type: 'delete', id });
           return { ok: true, id, deleted: true };
         } catch (err) {
           return writeFailure(err, 'delete the conversation');
         }
       },
     },
+    {
+      name: 'rename_conversation',
+      description: `Rename one individual conversation by id (the same as "名前を変更" on the page). An empty title clears the custom name. Group conversations cannot be renamed. Title up to ${WEBMCP_TITLE_LIMIT} characters.`,
+      inputSchema: {
+        type: 'object',
+        properties: {
+          conversation_id: { type: 'string', description: 'Conversation id from list_conversations or search_conversations.' },
+          title: { type: 'string', description: `New title, up to ${WEBMCP_TITLE_LIMIT} characters. An empty string clears the custom name.` },
+        },
+        required: ['conversation_id', 'title'],
+      },
+      annotations: { readOnlyHint: false, untrustedContentHint: true },
+      async execute(input = {}) {
+        const token = tokenOf();
+        if (!token) return NOT_SIGNED_IN;
+        const id = typeof input.conversation_id === 'string' ? input.conversation_id.trim() : '';
+        if (!id) return { error: 'conversation_id is required.' };
+        if (typeof input.title !== 'string') return { error: 'title is required (use an empty string to clear the name).' };
+        const title = input.title.replace(/\s+/g, ' ').trim();
+        if (title.length > WEBMCP_TITLE_LIMIT) return { error: `title is too long (max ${WEBMCP_TITLE_LIMIT} characters).` };
+        try {
+          // 画面と同じく、グループの会話には名前を付けない。
+          try {
+            const data = await api.listRequests(token);
+            const found = normalizeRequests(data && data.requests).find((r) => r.id === id);
+            if (found && found.engine === 'group') return { error: 'Group conversations cannot be renamed.' };
+          } catch { /* 一覧が読めなくても名前変更を試す */ }
+          if (!stillSignedIn(token)) return SESSION_CHANGED;
+          const data = await api.rename(token, id, title);
+          const saved = data && typeof data.title === 'string' ? data.title : title;
+          notify(token, { type: 'rename', id, title: saved });
+          return { ok: true, id, title: clip(saved, WEBMCP_TITLE_LIMIT) };
+        } catch (err) {
+          return writeFailure(err, 'rename the conversation');
+        }
+      },
+    },
   ];
+
+  // 結果を返す直前にもう一度ログインを確かめる。途中でログアウト・期限切れ・
+  // 別のログインへの切り替えがあれば、読み取りの結果は返さず、書き込みは
+  // 「反映済みかもしれない」と伝える。
+  return tools.map((tool) => ({
+    ...tool,
+    async execute(input) {
+      const token = tokenOf();
+      const out = await tool.execute(input);
+      if (!token || stillSignedIn(token)) return out;
+      if (out === SESSION_CHANGED || out === SESSION_CHANGED_AFTER_WRITE) return out;
+      return tool.annotations && tool.annotations.readOnlyHint === false ? SESSION_CHANGED_AFTER_WRITE : SESSION_CHANGED;
+    },
+  }));
 }

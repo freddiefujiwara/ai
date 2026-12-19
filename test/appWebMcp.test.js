@@ -17,7 +17,7 @@ vi.mock('../src/lib/api.js', () => ({
 }));
 
 import App from '../src/App.vue';
-import { listRequests, result, markRead } from '../src/lib/api.js';
+import { listRequests, result, markRead, rename } from '../src/lib/api.js';
 
 let app;
 let el;
@@ -54,7 +54,7 @@ describe('App registers WebMCP tools', () => {
     app = createApp(App);
     app.mount(el);
     await flush();
-    expect(modelContext.tools.map((t) => t.name)).toEqual(['list_conversations', 'search_conversations', 'get_conversation', 'list_translations', 'post_message', 'delete_conversation']);
+    expect(modelContext.tools.map((t) => t.name)).toEqual(['list_conversations', 'search_conversations', 'get_conversation', 'list_translations', 'post_message', 'delete_conversation', 'rename_conversation']);
     const list = modelContext.tools[0];
     expect((await list.execute({})).error).toMatch(/Not signed in/);
 
@@ -79,5 +79,27 @@ describe('App registers WebMCP tools', () => {
     expect(result).toHaveBeenLastCalledWith('stored', 'r1', { collect: false });
     expect(markRead).not.toHaveBeenCalled();
     expect(window.location.pathname).toBe(path);
+  });
+  it('renames through WebMCP and shows the new name in the list', async () => {
+    localStorage.setItem('ai:session:v1', JSON.stringify({ token: 'stored', role: 'owner', expiresAt: '2999-01-01T00:00:00.000Z' }));
+    rename.mockImplementation(async (token, id, title) => {
+      listRequests.mockImplementation(async () => ({ ok: true, requests: [{ id: 'r1', status: 'replied', round: 1, preview: 'こんにちは', title }] }));
+      return { ok: true, id, title };
+    });
+    app = createApp(App);
+    app.mount(el);
+    await flush();
+    [...el.querySelectorAll('.nav-tabs button')].find((b) => b.textContent.includes('依頼')).click();
+    await flush();
+    el.querySelector('.nav-menu').click();
+    await flush();
+    const row = () => el.querySelector('.request-row');
+    expect(row().textContent).toContain('こんにちは');
+    expect(row().textContent).not.toContain('新しい名前');
+    const tool = modelContext.tools.find((t) => t.name === 'rename_conversation');
+    expect(await tool.execute({ conversation_id: 'r1', title: '新しい名前' })).toEqual({ ok: true, id: 'r1', title: '新しい名前' });
+    expect(rename).toHaveBeenCalledWith('stored', 'r1', '新しい名前');
+    await flush();
+    expect(row().textContent).toContain('新しい名前');
   });
 });
