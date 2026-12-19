@@ -11,7 +11,7 @@ A private web app for chatting with Muse or Groq. The app now lives at [freddief
 
 ## WebMCP (tools for AI agents)
 
-The app registers [WebMCP](https://developer.chrome.com/docs/ai/webmcp) tools on startup (`src/webmcp.js`, `src/webmcpTools.js`), so an AI agent in the browser can read your conversations without clicking through the screen. They use the session you already signed in with and the existing `ai-gas` read actions (`list`, `search`, `result` with `collect=0`, and `group_snapshot`). Read tools never send, rename, delete, mark anything as read, or change the screen. Posting and deletion are separate tools.
+The app registers [WebMCP](https://developer.chrome.com/docs/ai/webmcp) tools on startup (`src/webmcp.js`, `src/webmcpTools.js`), so an AI agent in the browser can read your conversations without clicking through the screen. They use the session you already signed in with and the existing `ai-gas` read actions (`list`, `search`, `result` with `collect=0`, and `group_snapshot`). Read tools never send, rename, delete, mark anything as read, or change the screen. Posting, deletion and renaming are separate tools.
 
 | Tool | Returns |
 | --- | --- |
@@ -21,10 +21,11 @@ The app registers [WebMCP](https://developer.chrome.com/docs/ai/webmcp) tools on
 | `list_translations` | Recent translation requests: ID, language codes, status, and the start of the original text |
 | `post_message` | Sends a message and returns its conversation ID |
 | `delete_conversation` | Deletes a conversation by ID |
+| `rename_conversation` | Renames an individual conversation by ID (an empty title clears the name; group conversations cannot be renamed) |
 
 Group reads require a deployed `ai-gas` with `group_snapshot` and return only messages already visible in the shared thread. They do not import pending agent replies.
 
-AI replies are text that someone else wrote, so the tools are also marked as untrusted content. WebMCP is a Chrome origin trial: the tools only appear in Chrome with the WebMCP flag turned on, or after an origin-trial token is added to the page. Other browsers are not affected. If you are not signed in, each tool returns `{ "error": "..." }`.
+AI replies are text that someone else wrote, so the tools are also marked as untrusted content. WebMCP is a Chrome origin trial: the tools only appear in Chrome with the WebMCP flag turned on, or after an origin-trial token is added to the page. Other browsers are not affected. If you are not signed in, or your sign-in has expired, each tool returns `{ "error": "..." }`. Each tool checks the sign-in again just before it returns: if you signed out, the sign-in expired, or another account signed in while it was running, a read tool returns nothing it fetched, and a write tool says that the change may already have been made.
 
 ## Release changes
 
