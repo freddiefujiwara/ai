@@ -2230,3 +2230,5 @@ for (const [label, engine] of [["Muse", "muse-slack"], ["Duet", "duet"]]) {
     expect(accepted).toEqual([expectedAsk, expectedAnswer]);
   });
 }
+
+// CI: run required checks for this PR.
