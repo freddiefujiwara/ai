@@ -96,9 +96,9 @@ describe('buildMeter', () => {
 
 describe('meter placement', () => {
   it('renders in the thread head with reserved space and a warn color', () => {
-    const app = readFileSync('src/App.vue', 'utf8');
+    const app = readFileSync('src/components/ThreadHead.vue', 'utf8');
     expect(app).toContain('class="thread-meter"');
-    expect(app).toContain('threadMeter.warn');
+    expect(app).toContain('meter.warn');
     const css = readFileSync('src/style.css', 'utf8');
     const meter = css.match(/\.thread-meter \{([^}]*)\}/)[1];
     expect(meter).toContain('min-height');

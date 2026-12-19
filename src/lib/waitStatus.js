@@ -19,6 +19,7 @@ export function formatElapsed(ms) {
 export function waitStatus({ status, since, now, failed } = {}) {
   if (failed) return { kind: 'failed', label: '失敗' };
   if (status === 'replied') return { kind: 'replied', label: '返信あり' };
+  if (status === 'sent') return { kind: 'pending', label: '送信済み' };
   if (status === 'pending' || status === 'timeout') {
     const t = typeof since === 'string' && since ? Date.parse(since) : NaN;
     const elapsed = Number.isNaN(t) ? NaN : Math.max(0, (now ?? Date.now()) - t);

@@ -2,6 +2,9 @@
 import { ref, shallowRef, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
 import TranslateHistory from './components/TranslateHistory.vue';
 import GroupChat from './components/GroupChat.vue';
+import ThreadHead from './components/ThreadHead.vue';
+import MessageList from './components/MessageList.vue';
+import Composer from './components/Composer.vue';
 import { GOOGLE_CLIENT_ID, API_URL } from './config.js';
 import { loadSession, saveSession, clearSession } from './lib/session.js';
 import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, searchRequests, rename, markRead, deleteRequest, deleteAllRequests, uploadImage, uploadVideo } from './lib/api.js';
@@ -360,8 +363,9 @@ function clearDraftFor(key) {
 const canAttach = computed(() => effectiveEngine.value !== 'groq');
 const attachmentsUploading = computed(() => attachments.value.some((a) => a.uploading));
 const attachError = ref('');
-const attachInputEl = ref(null);
-const composerTextareaEl = ref(null);
+const composerComp = ref(null);
+const composerTextareaEl = computed(() => composerComp.value?.textarea || null);
+const attachInputEl = computed(() => composerComp.value?.attachInput || null);
 watch(draft, () => { void nextTick(resizeComposer); });
 watch([view, currentId], () => { void nextTick(resizeComposer); });
 
@@ -1130,7 +1134,6 @@ function retrySessionCheck() {
   void loadList({ background: true });
 }
 function waitChip(r) {
-  if (r.engine === 'group') return { kind: 'replied', label: 'グループ' };
   return waitStatus({
     status: r.status,
     since: r.last_activity_at || r.created_at,
@@ -1186,41 +1189,10 @@ const displayMessages = computed(() =>
       sendState: pendingSendStates.value.get(key) || (isOptimisticOut(m) ? '送信中' : ''),
       text: m.direction === 'out' ? extractOriginalText(m.text) : m.text,
       html: m.direction === 'in' ? renderReplyHtml(m) : null,
+      attachments: (m.attachments || []).map((a) => ({ ...a, video: isVideoAttachment(a) })),
     };
   })),
 );
-
-// 返信の本文をコピーする。コピーできたら、そのボタンを少しの間
-// 「コピーしました」にする。clipboard が使えない環境では選択コピーに頼る。
-const copiedIndex = ref(-1);
-let copiedTimer = null;
-async function copyReply(m, i) {
-  const text = String(m.text || '');
-  let ok = false;
-  try {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      await navigator.clipboard.writeText(text);
-      ok = true;
-    }
-  } catch {
-    ok = false;
-  }
-  if (!ok) {
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.setAttribute('readonly', '');
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    try { ok = document.execCommand('copy'); } catch { ok = false; }
-    document.body.removeChild(ta);
-  }
-  if (!ok) return;
-  copiedIndex.value = i;
-  if (copiedTimer) clearTimeout(copiedTimer);
-  copiedTimer = setTimeout(() => { copiedIndex.value = -1; }, 1500);
-}
 
 function adoptSession(data, role) {
   const s = { token: data.sessionToken, role: role || data.role || 'owner', expiresAt: data.expiresAt || null };
@@ -1533,6 +1505,12 @@ function applyList(data) {
     seenMap.value = seedSeen(requests.value);
     saveSeen(seenMap.value);
   } else {
+    // 開いているグループに届いた返信も見た扱い (通常会話の詳細側と同じ)。
+    const open = currentEngine.value === 'group'
+      ? requests.value.find((r) => r.id === currentId.value && r.status === 'replied') : null;
+    if (open) {
+      seenMap.value = markSeen(seenMap.value, open.id, open.round, open.last_reply_id || undefined);
+    }
     seenMap.value = pruneSeen(seenMap.value, requests.value);
     saveSeen(seenMap.value);
   }
@@ -2148,6 +2126,11 @@ async function openThread(id, { push = true, engine = null } = {}) {
   confirmDeleteId.value = null;
   view.value = 'thread';
   if (currentEngine.value === 'group') {
+    // 開いたグループの返信は通常会話と同じく見た扱いにする。
+    if (entry && entry.status === 'replied') {
+      seenMap.value = markSeen(seenMap.value || {}, id, entry.round, entry.last_reply_id || undefined);
+      saveSeen(seenMap.value);
+    }
     // グループ会話の中身は GroupChat が group_read で取る。
     messages.value = [];
     currentStatus.value = '';
@@ -2831,7 +2814,7 @@ async function send() {
       clearDraftFor(sendKey);
       const now = new Date().toISOString();
       requests.value = [{
-        id: group.id, engine: 'group', status: 'group', round: 1,
+        id: group.id, engine: 'group', status: 'pending', round: 1,
         created_at: now, last_activity_at: now, title: group.title, preview: '',
       }, ...requests.value.filter((r) => r.id !== group.id)];
       currentId.value = group.id;
@@ -3229,13 +3212,6 @@ function deleteAllCountLabel(kind) {
 
 // 読み込めなかった添付画像はリンクごと隠す。壊れた画像アイコンを
 // 残さず、本文の表示はそのまま保つ。
-function onAttachmentError(e) {
-  const img = e.target;
-  const link = img && typeof img.closest === 'function' ? img.closest('a') : null;
-  if (link) link.style.display = 'none';
-  else if (img) img.style.display = 'none';
-}
-
 // WebMCP: ブラウザの AI エージェント向けに読み取り専用のツールを登録する
 // (対応していないブラウザでは何もしない)。アンマウントで登録を外す。
 let webMcpController = null;
@@ -3316,7 +3292,6 @@ onBeforeUnmount(() => {
   webMcpController = null;
   resetManualRefresh();
   resetSidebarRefresh();
-  if (copiedTimer) clearTimeout(copiedTimer);
   document.title = baseDocTitle;
   if (nowTimer) clearInterval(nowTimer);
   nowTimer = null;
@@ -3618,21 +3593,13 @@ onBeforeUnmount(() => {
       <p v-else class="meta" role="status">{{ sessionCheck === 'checking' ? '接続を確認しています…' : 'この環境ではグループを利用できません。' }}</p>
     </template>
     <div v-else class="thread-screen" :class="{ 'new-request-screen': !currentId }">
-      <div class="thread-head">
-        <span class="thread-title">{{ currentId ? title : '新しい依頼' }}</span>
-        <span v-if="currentId" class="engine-chip" :class="currentEngine">{{ engineLabel(currentEngine) }}</span>
-        <span v-if="threadWaitChip" class="status-chip thread-status" :class="threadWaitChip.kind">{{ threadWaitChip.label }}</span>
-        <div
-          class="thread-meter"
-          :class="{ warn: threadMeter.warn }"
-          role="status"
-          title="トークン数はメッセージ本文からの推定です（添付は含みません）。Groq のコストは無料枠利用のため有料単価での換算です。"
-        >
-          <span>{{ threadMeter.contextLabel }}</span>
-          <span>{{ threadMeter.costLabel }}</span>
-          <span>{{ threadMeter.elapsedLabel }}</span>
-        </div>
-      </div>
+      <ThreadHead
+        :title="currentId ? title : '新しい依頼'"
+        :chip-label="currentId ? engineLabel(currentEngine) : ''"
+        :chip-class="currentEngine"
+        :status-chip="threadWaitChip"
+        :meter="threadMeter"
+      />
       <div v-if="currentId && (editingTitle || confirmDeleteId === currentId)" class="thread-actions">
         <template v-if="editingTitle">
           <input
@@ -3669,46 +3636,7 @@ onBeforeUnmount(() => {
           <div class="skeleton-card skeleton-out"><span class="skeleton-bar skeleton-short"></span></div>
         </div>
       </div>
-      <div v-else class="messages">
-        <template v-for="(m, i) in displayMessages" :key="m.key">
-        <div v-if="m.sep" class="date-sep" role="separator"><span>{{ m.sep }}</span></div>
-        <div class="bubble" :class="[m.direction, { 'send-pending': m.sendState }]">
-          <div v-if="m.html !== null" class="md-body" v-html="m.html"></div>
-          <template v-else>{{ m.text }}</template><span class="bubble-meta">{{ formatDateTime(m.at) }}
-            <span v-if="m.sendState" class="status-chip pending bubble-send-status" role="status">{{ m.sendState }}</span>
-          </span>
-          <div v-if="m.direction === 'in'" class="bubble-actions">
-            <button class="bubble-quote" type="button" @click="quoteReply(m)">引用して返信</button>
-            <button class="copy-btn" type="button" :aria-label="'この返信をコピー'" @click="copyReply(m, i)">{{ copiedIndex === i ? 'コピーしました' : 'コピー' }}</button>
-          </div>
-          <span v-if="m.attachments && m.attachments.length" class="bubble-attachments">
-            <template v-for="(a, j) in m.attachments" :key="j">
-              <iframe
-                v-if="isVideoAttachment(a)"
-                class="attachment-video"
-                :src="drivePreviewUrl(a.fileId)"
-                :title="a.name || '添付動画'"
-                allow="autoplay"
-                allowfullscreen
-              ></iframe>
-              <a
-                v-else
-                class="attachment-link"
-                :href="a.url"
-                target="_blank"
-                rel="noopener"
-              ><img
-                class="attachment-img"
-                :src="a.url"
-                :alt="a.name || '添付画像'"
-                loading="lazy"
-                @error="onAttachmentError"
-              /></a>
-            </template>
-          </span>
-        </div>
-        </template>
-      </div>
+      <MessageList v-else :messages="displayMessages" @quote="quoteReply" />
       <p v-if="waitingForReply" class="pending-note"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>返信を待っています（目安1〜2分、最大10分）</p>
       <p v-if="currentStatus === 'timeout' && !threadLoading" class="error">返信がまだ届いていません。届き次第、ここに表示されます。</p>
       <div v-if="!currentId" class="engine-toggle" role="group" aria-label="相手のAIを選ぶ">
@@ -3728,69 +3656,47 @@ onBeforeUnmount(() => {
           <option v-for="m in GROQ_MODELS" :key="m.value" :value="m.value">{{ m.label }}</option>
         </select>
       </div>
-      <form class="composer" @submit.prevent="send" @dragover.prevent @drop.prevent="onComposerDrop">
-        <!-- 最新へ: 画面ではなく composer に基準を取る。iOS でキーボードが
-             開くと fixed の bottom はレイアウトビューポート基準のまま
-             (見た目の中央に浮いて入力欄に重なる) ため、sticky の
-             composer 直上に絶対配置する。 -->
-        <button v-if="!atLatest && displayMessages.length > 0" class="to-latest" type="button" aria-label="最新へ" @click="scrollToLatest">↓ 最新へ</button>
-        <div v-if="canAttach && attachments.length" class="attach-preview">
-          <div
-            v-for="a in attachments"
-            :key="a.key"
-            class="attach-thumb"
-            :class="{ uploading: a.uploading, failed: !a.uploading && !!a.error }"
-          >
-            <video v-if="a.kind === 'video' && a.previewUrl" class="attach-video" :src="a.previewUrl" controls muted playsinline></video>
-            <img v-else-if="a.thumb" :src="a.thumb" :alt="a.name" />
-            <span v-if="a.uploading && a.compressing" class="attach-status">圧縮中… {{ a.compressPercent }}%</span>
-            <span v-else-if="a.uploading" class="attach-status">送信中…<template v-if="a.progress"> {{ a.progress.done }}/{{ a.progress.total }}</template></span>
-            <span v-else-if="a.error" class="attach-status">失敗</span>
-            <button type="button" class="attach-remove" :aria-label="a.name + ' の添付を取り消す'" @click="removeAttachment(a)">×</button>
+      <Composer
+        ref="composerComp"
+        v-model="draft"
+        :placeholder="sessionExpired ? 'ログインの有効期限が切れています' : composerPlaceholder"
+        :textarea-disabled="sending || threadLoading || sessionExpired"
+        :sending="sending"
+        :submit-disabled="!canSendChat || sending || threadLoading || attachmentsUploading || !draft.trim() || draftTooLong"
+        :can-attach="canAttach"
+        :attach-disabled="!canSendChat || sending || threadLoading"
+        :attachments="attachments"
+        :attach-error="attachError"
+        :draft-limit="draftLimit"
+        :show-enter-toggle="isWide"
+        :enter-sends="enterSends"
+        :mention-list="mentionList"
+        :mention-index="mentionPick ? mentionPick.index : -1"
+        @submit="send"
+        @input="resizeComposer(); updateMentionPick()"
+        @click="updateMentionPick"
+        @keydown="onComposerKeydown"
+        @blur="mentionPick = null"
+        @paste="onComposerPaste"
+        @drop="onComposerDrop"
+        @attach-files="onAttachInputChange"
+        @remove-attachment="removeAttachment"
+        @mention-pick="pickMention"
+        @update:enter-sends="setEnterSends"
+      >
+        <template #top>
+          <button v-if="!atLatest && displayMessages.length > 0" class="to-latest" type="button" aria-label="最新へ" @click="scrollToLatest">↓ 最新へ</button>
+        </template>
+        <template #notices>
+          <p v-if="effectiveEngine === 'duet' && !duetAvailable" class="meta" role="status">Duetの接続を確認できないため送信できません。入力した文は残ります。</p>
+          <p v-if="effectiveEngine === 'group' && !groupAvailable" class="meta" role="status">グループの接続を確認できないため送信できません。入力した文は残ります。</p>
+          <p v-if="sessionExpired" class="error" role="alert">ログインの有効期限が切れています。ログアウトして、もう一度ログインしてから送信してください。入力した文は残ります。</p>
+          <div v-else-if="sendCheckText" class="meta">
+            <span role="status">{{ sendCheckText }}</span>
+            <button v-if="sessionCheck !== 'checking' && !shareExchanging" class="ghost-btn session-check-retry" type="button" @click="retrySessionCheck">ログイン状態を確認</button>
           </div>
-        </div>
-        <p v-if="effectiveEngine === 'duet' && !duetAvailable" class="meta" role="status">Duetの接続を確認できないため送信できません。入力した文は残ります。</p>
-        <p v-if="effectiveEngine === 'group' && !groupAvailable" class="meta" role="status">グループの接続を確認できないため送信できません。入力した文は残ります。</p>
-        <p v-if="attachError" class="error attach-error" role="status">{{ attachError }}</p>
-        <p v-if="sessionExpired" class="error" role="alert">ログインの有効期限が切れています。ログアウトして、もう一度ログインしてから送信してください。入力した文は残ります。</p>
-        <div v-else-if="sendCheckText" class="meta">
-          <span role="status">{{ sendCheckText }}</span>
-          <button v-if="sessionCheck !== 'checking' && !shareExchanging" class="ghost-btn session-check-retry" type="button" @click="retrySessionCheck">ログイン状態を確認</button>
-        </div>
-        <div v-if="mentionPick && mentionList.length" class="mention-picker" role="listbox" aria-label="メンション候補">
-          <button v-for="(name, i) in mentionList" :key="name" type="button" role="option"
-            :aria-selected="i === mentionPick.index" :class="{ active: i === mentionPick.index }"
-            @mousedown.prevent="pickMention(name)">{{ '@' + name }}</button>
-        </div>
-        <textarea ref="composerTextareaEl" v-model="draft" rows="2" :placeholder="sessionExpired ? 'ログインの有効期限が切れています' : composerPlaceholder" :disabled="sending || threadLoading || sessionExpired" @input="resizeComposer(); updateMentionPick()" @click="updateMentionPick" @keydown="onComposerKeydown" @blur="mentionPick = null" @paste="onComposerPaste"></textarea>
-        <div class="composer-actions">
-          <button
-            v-if="canAttach"
-            type="button"
-            class="ghost-btn attach-btn"
-            aria-label="画像や動画を添付"
-            title="画像や動画を添付 (4件まで・動画は1本100MBまで)"
-            :disabled="!canSendChat || sending || threadLoading || attachments.length >= ATTACH_MAX_COUNT"
-            @click="onAttachButtonClick"
-          ><svg class="attach-icon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" /></svg></button>
-          <input
-            ref="attachInputEl"
-            type="file"
-            class="attach-input"
-            accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/quicktime,video/webm"
-            multiple
-            tabindex="-1"
-            @change="onAttachInputChange"
-          />
-          <label v-if="isWide" class="enter-toggle" title="オンのとき Enter で送信、Shift+Enter で改行。オフにすると Enter で改行、Ctrl/⌘+Enter で送信。">
-            <input type="checkbox" :checked="enterSends" @change="setEnterSends($event.target.checked)" />
-            <span>Enterで送信</span>
-          </label>
-          <span v-if="isWide" class="enter-hint">{{ enterSends ? 'Shift+Enterで改行' : 'Ctrl/⌘+Enterで送信' }}</span>
-          <span v-if="draftLength > 0" class="draft-count" :class="{ over: draftTooLong }" role="status">{{ draftLength.toLocaleString('ja-JP') }} / {{ draftLimit.toLocaleString('ja-JP') }}<template v-if="draftTooLong">(超過。分けて送ってください)</template></span>
-          <button class="primary-btn" type="submit" :disabled="!canSendChat || sending || threadLoading || attachmentsUploading || !draft.trim() || draftTooLong">{{ sending ? '送信中…' : '送信' }}</button>
-        </div>
-      </form>
+        </template>
+      </Composer>
     </div>
 
       </div>

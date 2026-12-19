@@ -704,6 +704,11 @@ button.ghost.active {
   color: var(--primary);
 }
 
+.engine-chip.group {
+  background: var(--surface-elevated);
+  color: var(--primary);
+}
+
 .engine-chip.muse-slack {
   background: var(--surface-elevated);
   color: var(--primary);
@@ -1212,6 +1217,10 @@ button.ghost.active {
   color: var(--error);
   font-weight: 700;
 }
+
+.mention-picker { display: flex; flex-wrap: wrap; gap: 6px; }
+.mention-picker button { font: inherit; font-size: 0.85rem; font-weight: 700; color: var(--muted); background: var(--surface); border: 1px solid var(--border); border-radius: 999px; padding: 4px 12px; cursor: pointer; }
+.mention-picker button.active { color: var(--primary); border-color: var(--primary); background: var(--surface-elevated); }
 
 .pending-note {
   display: flex;
@@ -2734,5 +2743,3 @@ html.fixed-shell .pane-empty {
   height: 100%;
 }
 
-.mention-picker { display: flex; flex-wrap: wrap; gap: .35rem; margin-block: .35rem; }
-.mention-picker button.active { font-weight: bold; outline: 2px solid currentColor; }
