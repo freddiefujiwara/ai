@@ -2072,3 +2072,163 @@ test("ai staging local-first: reload shows stored thread and list without waitin
   await openRequests(page);
   await expect(page.locator(".request-item", { hasText: "保存確認用の会話" })).toBeVisible({ timeout: 5000 });
 });
+
+// Run through the real composer, network wrapper, and polling for both Slack
+// recipients. Fixtures never log in, call GAS, or post to Slack.
+for (const [label, engine] of [["Muse", "muse-slack"], ["Duet", "duet"]]) {
+  test(`ai staging ${label}: acceptance, late final reply and retry without duplicate messages`, async ({ page, baseURL }) => {
+    const at = "2026-11-25T04:00:00.000Z";
+    const id = `staging-recipient-${engine}`;
+    const token = "e2e-recipient-fixture";
+    const prompt = `${label}への初回テスト`;
+    const followup = `${label}への追加テスト`;
+    const acknowledgement = "受付のテスト返信";
+    const final = "遅れて届く最終テスト返信";
+    const followupReply = "追加依頼へのテスト返信";
+    const writes = [];
+    const accepted = [];
+    const messages = [];
+    const reads = [];
+    let round = 0;
+    let status = "pending";
+    let failFollowup = true;
+    let releaseAsk;
+    const askGate = new Promise((resolve) => { releaseAsk = resolve; });
+
+    // No external requests other than to the preview origin can escape.
+    // Page routes take precedence over this context-level guard.
+    const origin = new URL(baseURL).origin;
+    await page.context().route("**/*", (route) => new URL(route.request().url()).origin === origin
+      ? route.continue()
+      : route.abort());
+    await page.clock.install({ time: new Date(at) });
+    await page.addInitScript((sessionToken) => {
+      localStorage.setItem("ai:session:v1:staging", JSON.stringify({
+        token: sessionToken, role: "owner", expiresAt: "2999-01-01T00:00:00.000Z",
+      }));
+    }, token);
+
+    const summary = () => ({
+      id, engine, status, round, created_at: at, last_activity_at: at,
+      title: `${label} のテスト会話`, preview: prompt,
+    });
+    const incoming = (text, msg_id, seconds) => ({
+      round, direction: "in", text, msg_id,
+      at: new Date(Date.parse(at) + seconds * 1000).toISOString(),
+    });
+    await page.route(/^https:\/\/script\.google\.com\/macros\//, async (route) => {
+      const request = route.request();
+      const params = new URL(request.url()).searchParams;
+      const body = request.method() === "POST" ? request.postDataJSON() : null;
+      const action = body?.action ?? params.get("action");
+      const json = (payload) => route.fulfill({ json: payload });
+      if (action === "list") {
+        return json({
+          ok: true, capabilities: { duet: true },
+          requests: round && params.get("kind") !== "translate" ? [summary()] : [],
+        });
+      }
+      if (action === "result" && round && params.get("id") === id) {
+        reads.push({ round, status, replies: messages.filter((m) => m.direction === "in").length });
+        return json({ ok: true, ...summary(), messages });
+      }
+      if (action === "ask" || action === "answer") {
+        writes.push(body);
+        if (action === "ask") {
+          await askGate;
+        } else if (failFollowup) {
+          // The fixture rejects *before* acceptance. This does not simulate
+          // the ambiguous case where the server accepts but the ack is lost.
+          failFollowup = false;
+          return route.abort("failed");
+        }
+        accepted.push(body);
+        round += 1;
+        status = "pending";
+        messages.push({ round, direction: "out", text: body.prompt ?? body.text, at });
+        return json({ ok: true, id, engine, status, round });
+      }
+      return json({ ok: false, error: "unexpected fixture request" });
+    });
+
+    await page.goto("/ai/staging/new/instinct");
+    await expectAppBooted(page);
+    await page.getByRole("group", { name: "相手のAIを選ぶ" })
+      .getByRole("button", { name: new RegExp(`^${label}`) }).click();
+    await expect(page).toHaveURL(new RegExp(`/new/${engine}$`));
+
+    const draft = page.locator(".composer textarea");
+    const submit = page.locator(".composer button[type=submit]");
+    const sent = page.locator(".messages .bubble.out");
+    const received = page.locator(".messages .bubble.in");
+    const receipt = page.locator(".thread-status");
+    const expectedAsk = { action: "ask", sessionToken: token, prompt, engine };
+    const expectedAnswer = {
+      action: "answer", sessionToken: token, id, text: followup,
+      ...(engine === "duet" ? { engine } : {}),
+    };
+
+    try {
+      await draft.fill(prompt);
+      await submit.click();
+      await expect(sent).toHaveCount(1);
+      await expect(sent.getByRole("status")).toHaveText("送信中");
+      await expect.poll(() => writes).toEqual([expectedAsk]);
+      expect(accepted).toHaveLength(0);
+    } finally {
+      releaseAsk();
+    }
+    await expect(page).toHaveURL(new RegExp(`/${id}/${engine}$`));
+    await expect(receipt).toHaveText("送信済み");
+    await expect.poll(() => reads).toContainEqual({ round: 1, status: "pending", replies: 0 });
+    await expect(received).toHaveCount(0);
+
+    messages.push(incoming(acknowledgement, "ack-1", 5));
+    status = "replied";
+    await page.clock.runFor(6_000);
+    await expect(received.locator(".md-body")).toHaveText([acknowledgement]);
+    await expect(receipt).toHaveText("返信あり");
+
+    // After an acknowledgment marked replied, Slack polling must continue
+    // and the same message ID returned again must not render a second bubble.
+    const readsBeforeRepeat = reads.length;
+    await page.clock.runFor(16_000);
+    await expect.poll(() => reads.length).toBeGreaterThan(readsBeforeRepeat);
+    await expect(received.locator(".md-body")).toHaveText([acknowledgement]);
+    messages.push(incoming(final, "final-1", 20));
+    await page.clock.runFor(16_000);
+    await expect(received.locator(".md-body")).toHaveText([acknowledgement, final]);
+
+    await draft.fill(followup);
+    await submit.click();
+    await expect.poll(() => writes).toEqual([expectedAsk, expectedAnswer]);
+    await expect(sent).toHaveCount(2);
+    await expect(sent.last()).toContainText(followup);
+    expect(accepted).toEqual([expectedAsk]);
+    await page.clock.runFor(2_000);
+    await expect.poll(() => accepted).toEqual([expectedAsk, expectedAnswer]);
+    await expect.poll(() => reads).toContainEqual({ round: 2, status: "pending", replies: 2 });
+    await expect(draft).toHaveValue("");
+    messages.push(incoming(followupReply, "final-2", 40));
+    status = "replied";
+    await page.clock.runFor(6_000);
+    await expect(received.locator(".md-body")).toHaveText([acknowledgement, final, followupReply]);
+
+    const reloaded = page.waitForResponse((response) => {
+      const params = new URL(response.url()).searchParams;
+      return response.ok() && params.get("action") === "result" && params.get("id") === id;
+    });
+    await page.reload();
+    await reloaded;
+    await expectAppBooted(page);
+    await expect(page).toHaveURL(new RegExp(`/${id}/${engine}$`));
+    await expect(sent).toHaveCount(2);
+    await expect(sent).toContainText([prompt, followup]);
+    await expect(received.locator(".md-body")).toHaveText([acknowledgement, final, followupReply]);
+    await expect(draft).toHaveValue("");
+    expect(writes).toEqual([expectedAsk, expectedAnswer, expectedAnswer]);
+    expect(accepted).toEqual([expectedAsk, expectedAnswer]);
+  });
+}
+
+// CI: run required checks for this PR.
