@@ -20,19 +20,31 @@ function setup({ session = { token: 'tok' }, seen = { r3: { repliedRound: 2 } },
         { round: 1, direction: 'out', text: '夕飯の献立を考えて', at: '2026-12-18T01:00:00.000Z' },
       ],
     })),
+    ask: vi.fn(async () => ({ ok: true, id: 'new1', status: 'pending' })),
+    answer: vi.fn(async () => ({ ok: true, id: 'r1', status: 'pending' })),
+    deleteRequest: vi.fn(async () => ({ ok: true, id: 'r1' })),
     ...api,
   };
-  const tools = createWebMcpTools({ getSession: () => session, getSeen: () => seen, api: fakeApi });
+  const fakeGroupApi = {
+    createGroup: vi.fn(async () => ({ ok: true, group: { id: 'g1' } })),
+    sendGroup: vi.fn(async () => ({ ok: true, message: { id: 'gm1' } })),
+  };
+  const onChange = vi.fn();
+  const tools = createWebMcpTools({ getSession: () => session, getSeen: () => seen, api: fakeApi, groupApi: fakeGroupApi, onChange });
   const tool = (name) => tools.find((t) => t.name === name);
-  return { tools, tool, fakeApi };
+  return { tools, tool, fakeApi, fakeGroupApi, onChange };
 }
 
 describe('WebMCP tools', () => {
-  it('builds four read-only tools with object schemas', () => {
-    const { tools } = setup();
-    expect(tools.map((t) => t.name)).toEqual(['list_conversations', 'search_conversations', 'get_conversation', 'list_translations']);
-    for (const t of tools) {
+  it('builds four read-only tools plus post and delete with object schemas', () => {
+    const { tools, tool } = setup();
+    expect(tools.map((t) => t.name)).toEqual(['list_conversations', 'search_conversations', 'get_conversation', 'list_translations', 'post_message', 'delete_conversation']);
+    for (const t of tools.slice(0, 4)) {
       expect(t.annotations).toEqual({ readOnlyHint: true, untrustedContentHint: true });
+    }
+    expect(tool('post_message').annotations).toEqual({ readOnlyHint: false, untrustedContentHint: true });
+    expect(tool('delete_conversation').annotations).toEqual({ readOnlyHint: false, destructiveHint: true, untrustedContentHint: true });
+    for (const t of tools) {
       expect(t.inputSchema.type).toBe('object');
       expect(typeof t.description).toBe('string');
       expect(typeof t.execute).toBe('function');
@@ -40,13 +52,16 @@ describe('WebMCP tools', () => {
   });
 
   it('returns an error without a session and calls no API', async () => {
-    const { tools, fakeApi } = setup({ session: null });
+    const { tools, fakeApi, fakeGroupApi } = setup({ session: null });
     for (const t of tools) {
-      expect((await t.execute({ id: 'r1', query: 'x' })).error).toMatch(/Not signed in/);
+      expect((await t.execute({ id: 'r1', query: 'x', text: 'hi', conversation_id: 'r1' })).error).toMatch(/Not signed in/);
     }
     expect(fakeApi.listRequests).not.toHaveBeenCalled();
     expect(fakeApi.searchRequests).not.toHaveBeenCalled();
     expect(fakeApi.result).not.toHaveBeenCalled();
+    expect(fakeApi.ask).not.toHaveBeenCalled();
+    expect(fakeApi.deleteRequest).not.toHaveBeenCalled();
+    expect(fakeGroupApi.sendGroup).not.toHaveBeenCalled();
     expect((await setup({ session: { token: '' } }).tool('list_conversations').execute()).error).toMatch(/Not signed in/);
   });
 
@@ -139,11 +154,66 @@ describe('WebMCP tools', () => {
     const unauthorized = async () => { throw new Error('unauthorized'); };
     const broken = async () => { throw new Error('HTTP 500'); };
     const silent = async () => { throw {}; };
-    for (const [fn, pattern] of [[unauthorized, /expired/], [broken, /\(HTTP 500\)/], [silent, /^Could not load .*[^)]\.$/]]) {
-      const { tools } = setup({ api: { listRequests: fn, searchRequests: fn, result: fn } });
+    for (const [fn, pattern] of [[unauthorized, /expired/], [broken, /\(HTTP 500\)/], [silent, /^Could not (load|send|delete) .*[^)]\.$/]]) {
+      const { tools } = setup({ api: { listRequests: fn, searchRequests: fn, result: fn, ask: fn, answer: fn, deleteRequest: fn } });
       for (const t of tools) {
-        expect((await t.execute({ id: 'r1', query: 'q' })).error).toMatch(pattern);
+        expect((await t.execute({ id: 'r1', query: 'q', text: 'hi', conversation_id: 'r1' })).error).toMatch(pattern);
       }
     }
+  });
+
+  it('post_message starts a new conversation with the chosen engine', async () => {
+    const { tool, fakeApi, onChange } = setup();
+    expect(await tool('post_message').execute({ text: ' こんにちは ' })).toEqual({ id: 'new1', engine: 'instinct', status: 'pending' });
+    expect(fakeApi.ask).toHaveBeenCalledWith('tok', 'こんにちは', 'instinct');
+    await tool('post_message').execute({ text: 'hi', engine: 'Muse' });
+    expect(fakeApi.ask).toHaveBeenLastCalledWith('tok', 'hi', 'muse-slack');
+    await tool('post_message').execute({ text: 'hi', engine: 'groq' });
+    expect(fakeApi.ask).toHaveBeenLastCalledWith('tok', 'hi', 'groq');
+    await tool('post_message').execute({ text: 'hi', engine: 'unknown' });
+    expect(fakeApi.ask).toHaveBeenLastCalledWith('tok', 'hi', 'instinct');
+    expect(onChange).toHaveBeenCalledWith({ type: 'post', id: 'new1' });
+  });
+
+  it('post_message validates text', async () => {
+    const { tool, fakeApi } = setup();
+    expect((await tool('post_message').execute({})).error).toMatch(/text is required/);
+    expect((await tool('post_message').execute({ text: '   ' })).error).toMatch(/text is required/);
+    expect((await tool('post_message').execute({ text: 'x'.repeat(18001) })).error).toMatch(/too long/);
+    expect(fakeApi.ask).not.toHaveBeenCalled();
+  });
+
+  it('post_message posts a follow-up, honoring duet and group conversations', async () => {
+    const { tool, fakeApi, fakeGroupApi } = setup();
+    expect(await tool('post_message').execute({ text: '続き', conversation_id: 'r1' })).toEqual({ id: 'r1', engine: 'groq', status: 'pending' });
+    expect(fakeApi.answer).toHaveBeenCalledWith('tok', 'r1', '続き', {});
+
+    const duet = setup({ api: { listRequests: async () => ({ requests: [{ id: 'd1', engine: 'duet', status: 'pending' }] }) } });
+    await duet.tool('post_message').execute({ text: '続き', conversation_id: 'd1' });
+    expect(duet.fakeApi.answer).toHaveBeenCalledWith('tok', 'd1', '続き', { engine: 'duet' });
+
+    const group = setup({ api: { listRequests: async () => ({ requests: [{ id: 'g9', engine: 'group', status: 'pending' }] }) } });
+    expect(await group.tool('post_message').execute({ text: '@Muse 元気ですか', conversation_id: 'g9' })).toEqual({ id: 'g9', engine: 'group', status: 'pending' });
+    expect(group.fakeGroupApi.sendGroup).toHaveBeenCalledWith('tok', 'g9', expect.objectContaining({ text: '@Muse 元気ですか' }));
+    expect(group.fakeApi.answer).not.toHaveBeenCalled();
+    expect(fakeGroupApi.sendGroup).not.toHaveBeenCalled();
+  });
+
+  it('post_message creates a group conversation when engine is group', async () => {
+    const { tool, fakeApi, fakeGroupApi } = setup();
+    expect(await tool('post_message').execute({ text: '@all 相談です\n本文', engine: 'group' })).toEqual({ id: 'g1', engine: 'group', status: 'pending' });
+    expect(fakeGroupApi.createGroup).toHaveBeenCalledWith('tok', '@all 相談です', expect.stringMatching(/^[a-f0-9]{32}$/));
+    expect(fakeGroupApi.sendGroup).toHaveBeenCalledWith('tok', 'g1', expect.objectContaining({ text: '@all 相談です\n本文' }));
+    expect(fakeApi.ask).not.toHaveBeenCalled();
+  });
+
+  it('delete_conversation deletes exactly one conversation', async () => {
+    const { tool, fakeApi, onChange } = setup();
+    expect(await tool('delete_conversation').execute({ conversation_id: ' r1 ' })).toEqual({ ok: true, id: 'r1', deleted: true });
+    expect(fakeApi.deleteRequest).toHaveBeenCalledWith('tok', 'r1');
+    expect(onChange).toHaveBeenCalledWith({ type: 'delete', id: 'r1' });
+    expect((await tool('delete_conversation').execute({})).error).toMatch(/conversation_id is required/);
+    const failing = setup({ api: { deleteRequest: async () => { throw new Error('request not found'); } } });
+    expect((await failing.tool('delete_conversation').execute({ conversation_id: 'x' })).error).toMatch(/Could not delete the conversation \(request not found\)/);
   });
 });

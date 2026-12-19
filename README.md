@@ -11,7 +11,7 @@ A private web app for chatting with Muse or Groq. The app now lives at [freddief
 
 ## WebMCP (tools for AI agents)
 
-The app registers read-only [WebMCP](https://developer.chrome.com/docs/ai/webmcp) tools on startup (`src/webmcp.js`, `src/webmcpTools.js`), so an AI agent in the browser can read your conversations without clicking through the screen. They use the session you already signed in with and the existing `ai-gas` read actions (`list`, `search`, `result` with `collect=0`, and `group_snapshot`). They never send, rename, delete, or mark anything as read, and they do not change the screen.
+The app registers [WebMCP](https://developer.chrome.com/docs/ai/webmcp) tools on startup (`src/webmcp.js`, `src/webmcpTools.js`), so an AI agent in the browser can read your conversations without clicking through the screen. They use the session you already signed in with and the existing `ai-gas` read actions (`list`, `search`, `result` with `collect=0`, and `group_snapshot`). Read tools never send, rename, delete, mark anything as read, or change the screen. Posting and deletion are separate tools.
 
 | Tool | Returns |
 | --- | --- |
@@ -19,6 +19,8 @@ The app registers read-only [WebMCP](https://developer.chrome.com/docs/ai/webmcp
 | `search_conversations` | Individual chats whose messages contain the search text, with a snippet. Filter group titles with `list_conversations`. |
 | `get_conversation` | Individual or group messages in order, up to 30 by default. Group results also name speakers; use `next_cursor` to continue a long group history. |
 | `list_translations` | Recent translation requests: ID, language codes, status, and the start of the original text |
+| `post_message` | Sends a message and returns its conversation ID |
+| `delete_conversation` | Deletes a conversation by ID |
 
 Group reads require a deployed `ai-gas` with `group_snapshot` and return only messages already visible in the shared thread. They do not import pending agent replies.
 
