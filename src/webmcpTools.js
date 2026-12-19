@@ -1,11 +1,12 @@
 // WebMCP のツール定義 (読み取り専用)。ブラウザの AI エージェントが、
 // 画面をクリックせずに会話の一覧・検索・中身・翻訳履歴を読めるようにする。
-// 既存の ai-gas の読み取り API (list / search / result) とログイン中の
+// ai-gas の読み取り API (list / search / result / group_snapshot) とログイン中の
 // セッションをそのまま使い、送信・削除・名前変更・既読化はしない。
 // 画面の状態 (一覧・開いている会話) も変えない。
 // AI の返信は他者 (モデル) が書いた文章なので untrustedContentHint を付ける。
 import * as defaultApi from './lib/api.js';
 import { normalizeRequests, mergeMessages, displayTitle, engineLabel, statusLabel } from './lib/chat.js';
+import { participantName, readGroupSnapshot } from './lib/groupChat.js';
 import { unreadIds } from './lib/seen.js';
 import { isTranslateRequest, parseTranslateRequest, translateSnippet } from './lib/translate.js';
 
@@ -21,6 +22,41 @@ function clampLimit(value, fallback, max) {
   return Number.isFinite(n) && n > 0 ? Math.min(n, max) : fallback;
 }
 
+async function groupConversation(read, token, id, cursor, max) {
+  const messages = [];
+  const seen = new Set();
+  let page;
+  // Slack returns ascending pages. Bound the work of one call and return a
+  // continuation cursor when more history is available.
+  for (let n = 0; n < 4; n += 1) {
+    seen.add(cursor);
+    page = await read(token, id, cursor);
+    if (page?.group?.id !== id || !Array.isArray(page.messages)) throw new Error('invalid group snapshot');
+    messages.push(...page.messages);
+    const next = typeof page.nextCursor === 'string' ? page.nextCursor : '';
+    if (next && seen.has(next)) throw new Error('invalid group cursor');
+    cursor = next;
+    if (!cursor) break;
+  }
+  return {
+    id,
+    title: clip(page.group.title, 200),
+    engine: engineLabel('group'),
+    message_count: messages.length,
+    ...(cursor ? { next_cursor: cursor } : {}),
+    messages: messages.slice(-max).map((m) => {
+      const out = {
+        role: m.author === 'user' ? 'user' : 'assistant',
+        author: participantName(m.author),
+        at: m.createdAt || null,
+        text: clip(m.text, 4000),
+      };
+      if (m.attachments?.length) out.attachments = m.attachments.slice(0, 10).map((a) => clip(a.name || 'file', 200));
+      return out;
+    }),
+  };
+}
+
 function failure(err, what) {
   const message = String((err && err.message) || '');
   if (message === 'unauthorized') return { error: 'The session has expired. Sign in on the page again.' };
@@ -31,7 +67,7 @@ const NOT_SIGNED_IN = { error: 'Not signed in. Sign in on the page (Google or a 
 
 // getSession: () => { token } | null (App.vue の session.value)
 // getSeen: () => 端末の既読記録 (App.vue の seenMap.value)。未読の判定だけに使う。
-export function createWebMcpTools({ getSession, getSeen = () => ({}), api = defaultApi } = {}) {
+export function createWebMcpTools({ getSession, getSeen = () => ({}), api = defaultApi, readGroup = readGroupSnapshot } = {}) {
   const tokenOf = () => {
     const session = typeof getSession === 'function' ? getSession() : null;
     return session && typeof session.token === 'string' && session.token ? session.token : '';
@@ -50,7 +86,7 @@ export function createWebMcpTools({ getSession, getSeen = () => ({}), api = defa
   return [
     {
       name: 'list_conversations',
-      description: 'List the AI chat conversations (Muse, Groq, Instinct, Duet), newest first: id, title, engine, status (pending = waiting for a reply) and whether a reply is unread on this device. Optional text filter on title and first message.',
+      description: 'List individual and group chat conversations, newest first: id, title, engine, status (pending = waiting for a reply) and whether a reply is unread on this device. Optional text filter on title and first message.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -81,7 +117,7 @@ export function createWebMcpTools({ getSession, getSeen = () => ({}), api = defa
     },
     {
       name: 'search_conversations',
-      description: 'Full-text search over the messages of all conversations (server side). Returns matching conversations with a snippet. Use get_conversation to read one.',
+      description: 'Full-text search over individual chat messages (server side). For group titles use list_conversations with a query. Returns matching conversations with a snippet. Use get_conversation to read one.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -125,12 +161,13 @@ export function createWebMcpTools({ getSession, getSeen = () => ({}), api = defa
     },
     {
       name: 'get_conversation',
-      description: 'Read one conversation by id: status, engine and its messages in order (role "user" for what was sent, "assistant" for AI replies), each trimmed. Does not mark it as read.',
+      description: 'Read an individual or group conversation by id. Returns messages in order (role "user" or "assistant"); group messages also identify the speaker. Does not mark anything as read or collect new replies.',
       inputSchema: {
         type: 'object',
         properties: {
           id: { type: 'string', description: 'Conversation id from list_conversations or search_conversations.' },
-          max_messages: { type: 'integer', minimum: 1, maximum: 100, default: 30, description: 'Return only the newest this many messages.' },
+          max_messages: { type: 'integer', minimum: 1, maximum: 100, default: 30, description: 'Return up to this many of the latest messages in the history read.' },
+          cursor: { type: 'string', description: 'For groups only: continue with next_cursor from a previous call.' },
         },
         required: ['id'],
       },
@@ -142,9 +179,23 @@ export function createWebMcpTools({ getSession, getSeen = () => ({}), api = defa
         if (!id) return { error: 'id is required.' };
         try {
           // collect: false = 保存済みの内容だけを読む速い読み出し (Slack の返信取り込みを起こさない)。
-          const data = await api.result(token, id, { collect: false });
-          const messages = mergeMessages([], data && data.messages);
           const max = clampLimit(input.max_messages, 30, 100);
+          const cursor = typeof input.cursor === 'string' ? input.cursor.trim() : '';
+          if (cursor) return await groupConversation(readGroup, token, id, cursor, max);
+          let data;
+          try {
+            data = await api.result(token, id, { collect: false });
+          } catch (err) {
+            if (err?.message !== 'request not found' || !/^[A-Za-z0-9_-]{12,80}$/.test(id)) throw err;
+            try {
+              return await groupConversation(readGroup, token, id, '', max);
+            } catch (groupError) {
+              // Preserve the old not-found result on older backends or for a missing group.
+              if (!['unknown action', 'group not found', 'group chat is not configured'].includes(groupError?.message)) throw groupError;
+              throw err;
+            }
+          }
+          const messages = mergeMessages([], data && data.messages);
           return {
             id,
             title: clip(data && typeof data.title === 'string' ? data.title : '', 200),
