@@ -145,7 +145,7 @@ export async function uploadVideo(sessionToken, file, opts = {}) {
 export function ask(sessionToken, prompt, engine, opts = {}) {
   const { model, kind, attachments, ...rest } = opts || {};
   const body = { action: 'ask', sessionToken, prompt };
-  if (engine === 'groq' || engine === 'instinct' || engine === 'muse-slack') {
+  if (engine === 'groq' || engine === 'instinct' || engine === 'muse-slack' || engine === 'duet') {
     body.engine = engine;
     if (engine === 'groq' && model) body.model = model;
   }
@@ -158,8 +158,9 @@ export function ask(sessionToken, prompt, engine, opts = {}) {
 // opts.model は Groq 会話の続きでのモデル指定。呼び出し側が Groq
 // 会話のときだけ渡す (サーバーも Groq 経路でのみ使う)。
 export function answer(sessionToken, id, text, opts = {}) {
-  const { model, attachments, ...rest } = opts || {};
+  const { model, engine, attachments, ...rest } = opts || {};
   const body = { action: 'answer', sessionToken, id, text };
+  if (engine === 'duet') body.engine = engine;
   if (model) body.model = model;
   if (attachments && attachments.length) body.attachments = attachments;
   return postJson(body, rest);
