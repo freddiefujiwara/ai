@@ -1,10 +1,11 @@
-// WebMCP のツール定義 (読み取り専用)。ブラウザの AI エージェントが、
-// 画面をクリックせずに会話の一覧・検索・中身・翻訳履歴を読めるようにする。
-// 既存の ai-gas の読み取り API (list / search / result) とログイン中の
-// セッションをそのまま使い、送信・削除・名前変更・既読化はしない。
-// 画面の状態 (一覧・開いている会話) も変えない。
+// WebMCP のツール定義。ブラウザの AI エージェントが、画面を
+// クリックせずに会話の一覧・検索・中身・翻訳履歴を読み、
+// メッセージの送信と会話の削除もできるようにする。
+// 既存の ai-gas API とログイン中のセッションをそのまま使う。
+// 送信・削除の後は onChange で画面の一覧を更新してもらう。
 // AI の返信は他者 (モデル) が書いた文章なので untrustedContentHint を付ける。
 import * as defaultApi from './lib/api.js';
+import * as defaultGroupApi from './lib/groupChat.js';
 import { normalizeRequests, mergeMessages, displayTitle, engineLabel, statusLabel } from './lib/chat.js';
 import { unreadIds } from './lib/seen.js';
 import { isTranslateRequest, parseTranslateRequest, translateSnippet } from './lib/translate.js';
@@ -27,11 +28,30 @@ function failure(err, what) {
   return { error: `Could not load ${what}${message ? ` (${message})` : ''}.` };
 }
 
+function writeFailure(err, what) {
+  const message = String((err && err.message) || '');
+  if (message === 'unauthorized') return { error: 'The session has expired. Sign in on the page again.' };
+  return { error: `Could not ${what}${message ? ` (${message})` : ''}.` };
+}
+
+export const WEBMCP_TEXT_LIMIT = 18000;
+
+// 入力のエンジン名 -> ai-gas の engine 値。'Muse' は Slack 経由が現行。
+const ENGINE_INPUTS = {
+  muse: 'muse-slack', 'muse-slack': 'muse-slack', instinct: 'instinct',
+  groq: 'groq', duet: 'duet', group: 'group',
+};
+
+function freshId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 const NOT_SIGNED_IN = { error: 'Not signed in. Sign in on the page (Google or a share link) first.' };
 
 // getSession: () => { token } | null (App.vue の session.value)
 // getSeen: () => 端末の既読記録 (App.vue の seenMap.value)。未読の判定だけに使う。
-export function createWebMcpTools({ getSession, getSeen = () => ({}), api = defaultApi } = {}) {
+export function createWebMcpTools({ getSession, getSeen = () => ({}), api = defaultApi, groupApi = defaultGroupApi, onChange = null } = {}) {
   const tokenOf = () => {
     const session = typeof getSession === 'function' ? getSession() : null;
     return session && typeof session.token === 'string' && session.token ? session.token : '';
@@ -198,6 +218,89 @@ export function createWebMcpTools({ getSession, getSeen = () => ({}), api = defa
           };
         } catch (err) {
           return failure(err, 'the translations');
+        }
+      },
+    },
+    {
+      name: 'post_message',
+      description: 'Send a message. Without conversation_id it starts a new conversation with the chosen engine (default instinct; Muse = Muse via Slack, group = group chat where @Muse/@Instinct/@Duet/@all mentions pick who replies). With conversation_id it posts a follow-up in that conversation (engine is taken from the conversation). Returns the conversation id and status; the reply arrives asynchronously, read it later with get_conversation.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          text: { type: 'string', description: `Message text, 1-${WEBMCP_TEXT_LIMIT} characters.` },
+          engine: { type: 'string', enum: ['Muse', 'instinct', 'groq', 'duet', 'group'], default: 'instinct', description: 'Engine for a new conversation. Ignored for follow-ups.' },
+          conversation_id: { type: 'string', description: 'Existing conversation id to post a follow-up into.' },
+        },
+        required: ['text'],
+      },
+      annotations: { readOnlyHint: false, untrustedContentHint: true },
+      async execute(input = {}) {
+        const token = tokenOf();
+        if (!token) return NOT_SIGNED_IN;
+        const text = typeof input.text === 'string' ? input.text.trim() : '';
+        if (!text) return { error: 'text is required.' };
+        if (text.length > WEBMCP_TEXT_LIMIT) return { error: `text is too long (max ${WEBMCP_TEXT_LIMIT} characters).` };
+        const conversationId = typeof input.conversation_id === 'string' ? input.conversation_id.trim() : '';
+        try {
+          let out;
+          if (conversationId) {
+            // 続きは会話のエンジンに従う (グループ・Duet の送り先を間違えない)。
+            let engine = '';
+            try {
+              const data = await api.listRequests(token);
+              const found = normalizeRequests(data && data.requests).find((r) => r.id === conversationId);
+              if (found) engine = found.engine;
+            } catch { /* 一覧が読めなくても通常の続き送信を試す */ }
+            if (engine === 'group') {
+              await groupApi.sendGroup(token, conversationId, { clientMessageId: freshId(), text, attachments: [] });
+              out = { id: conversationId, engine: 'group', status: 'pending' };
+            } else {
+              const data = await api.answer(token, conversationId, text, engine === 'duet' ? { engine: 'duet' } : {});
+              out = { id: (data && data.id) || conversationId, engine: engine || null, status: (data && data.status) || 'pending' };
+            }
+          } else {
+            const engine = ENGINE_INPUTS[typeof input.engine === 'string' ? input.engine.trim().toLowerCase() : ''] || 'instinct';
+            if (engine === 'group') {
+              const title = text.split('\n')[0].trim().slice(0, 100) || 'グループ';
+              const created = await groupApi.createGroup(token, title, freshId());
+              const groupId = created && created.group && created.group.id;
+              if (!groupId) return { error: 'Could not create the group conversation.' };
+              await groupApi.sendGroup(token, groupId, { clientMessageId: freshId(), text, attachments: [] });
+              out = { id: groupId, engine: 'group', status: 'pending' };
+            } else {
+              const data = await api.ask(token, text, engine);
+              out = { id: (data && data.id) || null, engine, status: (data && data.status) || 'pending' };
+            }
+          }
+          if (typeof onChange === 'function') { try { onChange({ type: 'post', id: out.id }); } catch { /* 画面更新の失敗で送信結果を変えない */ } }
+          return out;
+        } catch (err) {
+          return writeFailure(err, 'send the message');
+        }
+      },
+    },
+    {
+      name: 'delete_conversation',
+      description: 'Delete one conversation (thread) by id, including group conversations. This is permanent and cannot be undone. Deletes exactly the one conversation named; there is no bulk delete.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          conversation_id: { type: 'string', description: 'Conversation id from list_conversations or search_conversations.' },
+        },
+        required: ['conversation_id'],
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, untrustedContentHint: true },
+      async execute(input = {}) {
+        const token = tokenOf();
+        if (!token) return NOT_SIGNED_IN;
+        const id = typeof input.conversation_id === 'string' ? input.conversation_id.trim() : '';
+        if (!id) return { error: 'conversation_id is required.' };
+        try {
+          await api.deleteRequest(token, id);
+          if (typeof onChange === 'function') { try { onChange({ type: 'delete', id }); } catch { /* 同上 */ } }
+          return { ok: true, id, deleted: true };
+        } catch (err) {
+          return writeFailure(err, 'delete the conversation');
         }
       },
     },

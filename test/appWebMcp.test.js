@@ -54,7 +54,7 @@ describe('App registers WebMCP tools', () => {
     app = createApp(App);
     app.mount(el);
     await flush();
-    expect(modelContext.tools.map((t) => t.name)).toEqual(['list_conversations', 'search_conversations', 'get_conversation', 'list_translations']);
+    expect(modelContext.tools.map((t) => t.name)).toEqual(['list_conversations', 'search_conversations', 'get_conversation', 'list_translations', 'post_message', 'delete_conversation']);
     const list = modelContext.tools[0];
     expect((await list.execute({})).error).toMatch(/Not signed in/);
 

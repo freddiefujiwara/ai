@@ -3207,7 +3207,7 @@ function deleteAllCountLabel(kind) {
 
 // 読み込めなかった添付画像はリンクごと隠す。壊れた画像アイコンを
 // 残さず、本文の表示はそのまま保つ。
-// WebMCP: ブラウザの AI エージェント向けに読み取り専用のツールを登録する
+// WebMCP: ブラウザの AI エージェント向けにツールを登録する
 // (対応していないブラウザでは何もしない)。アンマウントで登録を外す。
 let webMcpController = null;
 
@@ -3215,6 +3215,12 @@ onMounted(async () => {
   webMcpController = registerWebMcpTools(createWebMcpTools({
     getSession: () => session.value,
     getSeen: () => seenMap.value,
+    // WebMCP からの送信・削除を画面にも反映する (開いている会話を
+    // 消した場合は一覧へ戻る。applyDeletedLocally が面倒を見る)。
+    onChange: ({ type, id }) => {
+      if (type === 'delete' && id) applyDeletedLocally(id);
+      void refreshListInBackground();
+    },
   }));
   nowTimer = setInterval(() => { nowMs.value = Date.now(); }, 30_000);
   // scroll は泡立たないので capture で拾う (メッセージ欄の内部スクロール用)。
