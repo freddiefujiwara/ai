@@ -11,6 +11,9 @@ export const readGroup = (sessionToken, groupId, cursor, opts) =>
 export const createGroup = (sessionToken, title, clientGroupId, opts) =>
   postJson({ action: 'group_create', sessionToken, title, clientGroupId }, { ...opts, retries: 0 });
 
+export const deleteGroup = (sessionToken, groupId, opts) =>
+  postJson({ action: 'group_delete', sessionToken, groupId }, { ...opts, retries: 0 });
+
 export const sendGroup = (sessionToken, groupId, { clientMessageId, text, attachments }, opts) =>
   postJson({
     action: 'group_send', sessionToken, groupId, clientMessageId, text,

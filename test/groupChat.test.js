@@ -37,7 +37,7 @@ const enter = (id, value) => {
   field.dispatchEvent(new Event('input', { bubbles: true }));
 };
 
-function mockApi({ rooms = [book], read, send, create } = {}) {
+function mockApi({ rooms = [book], read, send, create, remove } = {}) {
   postJson.mockImplementation(async (body) => {
     switch (body.action) {
       case 'group_list': return { ok: true, groups: rooms };
@@ -48,6 +48,7 @@ function mockApi({ rooms = [book], read, send, create } = {}) {
       }
       case 'group_create': return { ok: true, group: await create(body) };
       case 'group_send': return { ok: true, message: await send(body) };
+      case 'group_delete': return { ok: true, deleted: await remove(body) };
       default: throw Error('unexpected API action: ' + body.action);
     }
   });
@@ -251,6 +252,39 @@ describe('group chat v1', () => {
     expect(host.querySelector('#group-message').disabled).toBe(false);
     expect(button('送信状況を確認')).toBeUndefined();
     expect(host.textContent).toContain('送信できませんでした');
+  });
+
+  it('deletes a group after inline confirmation and clears the open selection', async () => {
+    const rooms = [book, talk];
+    mockApi({ rooms, remove: (body) => {
+      const i = rooms.findIndex((g) => g.id === body.groupId);
+      rooms.splice(i, 1);
+      return body.groupId;
+    } });
+    await mount('/ai/groups/book');
+    expect(host.querySelector('.group-thread h2').textContent).toBe('ブログ');
+    host.querySelector('[aria-label="ブログ を削除"]').click();
+    await settle();
+    expect(host.textContent).toContain('このグループを削除しますか？');
+    click('本当に削除');
+    await settle();
+    expect(postJson).toHaveBeenCalledWith(
+      { action: 'group_delete', sessionToken, groupId: book.id }, { retries: 0 },
+    );
+    expect(window.location.pathname).toBe('/ai/groups');
+    expect(button('ブログ')).toBeUndefined();
+    expect(button('別の会話')).toBeTruthy();
+  });
+
+  it('keeps the group and shows an error when deletion fails', async () => {
+    mockApi({ remove: () => { throw new Error('group not found'); } });
+    await mount('/ai/groups');
+    host.querySelector('[aria-label="ブログ を削除"]').click();
+    await settle();
+    click('本当に削除');
+    await settle();
+    expect(host.textContent).toContain('グループを削除できませんでした。');
+    expect(button('ブログ')).toBeTruthy();
   });
 
   it('keeps successive Slack pages in order and deduplicates overlap', async () => {
