@@ -89,3 +89,5 @@ test("group chat: Drive attachment, mention routing, and confirmed replies survi
   expect(sent).toHaveLength(2);
   expect(calls.filter(({ action }) => action?.startsWith("group_")).every(({ method, search }) => method === "POST" && search === "")).toBe(true);
 });
+
+// CI: run required checks for this PR.
