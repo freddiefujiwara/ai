@@ -5,13 +5,15 @@ import { isAttachableImage, shrinkImage, ATTACH_MAX_COUNT, ATTACH_MAX_BYTES } fr
 import { isAttachableVideo, VIDEO_MAX_BYTES, VIDEO_MAX_COUNT } from '../lib/attachVideo.js';
 import { compressVideo } from '../lib/compressVideo.js';
 import {
-  definitelyNotWritten, deliveryLabel, driveAttachmentHref, participantName,
+  definitelyNotWritten, driveAttachmentHref, participantName,
   readGroup, sendGroup,
 } from '../lib/groupChat.js';
 import { mentionQuery, mentionCandidates, applyMention } from '../lib/mention.js';
 import { renderMarkdown } from '../lib/markdown.js';
 import { withDateSeparators } from '../lib/dateSep.js';
 import { buildMeter } from '../lib/meter.js';
+import { waitStatus } from '../lib/waitStatus.js';
+import { quotedDraft } from '../lib/quote.js';
 import ThreadHead from './ThreadHead.vue';
 import MessageList from './MessageList.vue';
 import Composer from './Composer.vue';
@@ -19,8 +21,10 @@ import Composer from './Composer.vue';
 const props = defineProps({
   sessionToken: { type: String, required: true },
   groupId: { type: String, default: null },
+  isWide: { type: Boolean, default: false },
+  enterSends: { type: Boolean, default: true },
 });
-const emit = defineEmits(['unauthorized']);
+const emit = defineEmits(['unauthorized', 'update:enterSends']);
 
 const room = ref(null);
 const messages = ref([]);
@@ -30,6 +34,7 @@ const reading = ref(false);
 const readingMore = ref(false);
 const sending = ref(false);
 const error = ref('');
+const failedSend = ref(false);
 const uploadError = ref('');
 const draft = ref('');
 const files = ref([]);
@@ -48,7 +53,7 @@ let fileSeq = 0;
 let pollTimer = null;
 const POLL_MS = 15000;
 const MAX_PAGES_PER_REFRESH = 4;
-const MAX_TEXT = 20000;
+const MAX_TEXT = 18000; // 通常会話のグループ上限 (App の PROMPT_LIMITS) と同じ
 const UNKNOWN_KEY = 'ai:group-send-check:v1';
 
 const messageRows = computed(() => {
@@ -65,16 +70,41 @@ const maySend = computed(() => !!room.value && !sending.value && !currentAttempt
   && !filesBusy.value && !filesFailed.value && (draft.value.trim().length > 0 || files.value.some((f) => f.fileId))
   && draft.value.length <= MAX_TEXT);
 
-const displayRows = computed(() => withDateSeparators(messageRows.value.map((msg) => ({
-  key: msg.id,
-  direction: msg.author === 'user' ? 'out' : 'in',
-  text: msg.text || '',
-  at: msg.createdAt,
-  html: msg.author === 'user' ? null : renderMarkdown(msg.text || ''),
-  senderName: msg.author === 'user' ? '' : participantName(msg.author),
-  metaExtra: (msg.deliveries || []).map((d) => `${participantName(d.recipient)}：${deliveryLabel(d.state)}`).join('　'),
-  attachments: (msg.attachments || []).map((a) => ({ ...a, href: driveAttachmentHref(a.url) || '', video: false })),
-}))));
+const WAITING_STATES = new Set(['pending', 'sent', 'receipt', 'reply']);
+const awaitingReply = computed(() => messageRows.value.some((m) =>
+  (m.deliveries || []).some((d) => WAITING_STATES.has(d.state))));
+const waitingForReply = computed(() => awaitingReply.value && !sending.value && !reading.value);
+const threadStatusChip = computed(() => {
+  if (!room.value || sending.value) return null;
+  const outs = messageRows.value.filter((m) => m.author === 'user');
+  const lastOut = outs[outs.length - 1];
+  const status = awaitingReply.value ? 'pending'
+    : messageRows.value.some((m) => m.author !== 'user'
+      && (!lastOut || String(m.createdAt) >= String(lastOut.createdAt))) ? 'replied' : 'sent';
+  return waitStatus({ status, since: lastOut?.createdAt || '', now: Date.now() });
+});
+const displayRows = computed(() => {
+  const rows = messageRows.value.map((msg) => ({
+    key: msg.id,
+    direction: msg.author === 'user' ? 'out' : 'in',
+    text: msg.text || '',
+    at: msg.createdAt,
+    html: msg.author === 'user' ? null : renderMarkdown(msg.text || ''),
+    senderName: msg.author === 'user' ? '' : participantName(msg.author),
+    attachments: (msg.attachments || []).map((a) => ({ ...a, href: driveAttachmentHref(a.url) || '', video: false })),
+  }));
+  // 送信中は通常会話と同じ仮吹き出し (送信中バッジ付き) を出す。
+  const attempt = currentAttempt.value;
+  if (sending.value && attempt?.text !== undefined
+    && !messageRows.value.some((m) => m.clientMessageId === attempt.clientMessageId)) {
+    rows.push({
+      key: 'optimistic-' + attempt.clientMessageId, direction: 'out', text: attempt.text,
+      at: attempt.at || new Date().toISOString(), html: null, senderName: '',
+      sendState: '送信中', attachments: attempt.displayAttachments || [],
+    });
+  }
+  return withDateSeparators(rows);
+});
 const threadMeter = computed(() => buildMeter({
   messages: messageRows.value.map((m) => ({ direction: m.author === 'user' ? 'out' : 'in', text: m.text || '', at: m.createdAt })),
   draft: draft.value,
@@ -83,9 +113,7 @@ const threadMeter = computed(() => buildMeter({
   now: Date.now(),
 }));
 function quoteReply(msg) {
-  const cut = String(msg.text || '').trim().slice(0, 500);
-  const quoted = cut.split('\n').map((l) => '> ' + l).join('\n');
-  draft.value = (draft.value ? draft.value.replace(/\s+$/, '') + '\n\n' : '') + quoted + '\n\n';
+  draft.value = quotedDraft(draft.value, msg.text);
   void nextTick(() => { composer.value?.focus(); composer.value?.setSelectionRange(draft.value.length, draft.value.length); });
 }
 
@@ -195,7 +223,9 @@ watch(() => props.groupId, (groupId, previous) => {
   error.value = '';
   uploadError.value = '';
   const saved = roomDrafts.get(groupId);
-  draft.value = saved?.draft || '';
+  let stored = '';
+  try { stored = sessionStorage.getItem('ai:group-draft:' + groupId) || ''; } catch { /* optional */ }
+  draft.value = saved?.draft || stored;
   files.value = saved?.files || [];
   const unknown = readUnknown();
   const pending = groupId && Object.hasOwn(unknown, groupId) ? unknown[groupId] : null;
@@ -211,14 +241,20 @@ async function submit({ check = false } = {}) {
   const attempt = check ? sendAttempts.get(groupId) : {
     clientMessageId: freshId(),
     text: draft.value,
+    at: new Date().toISOString(),
     attachments: files.value.map((f) => ({ fileId: f.fileId })),
+    displayAttachments: files.value.map((f) => ({ name: f.name, url: f.previewUrl || '', href: f.previewUrl || '' })),
+    savedFiles: files.value,
   };
+  if (!check) { draft.value = ''; files.value = []; } // 通常会話と同じく送信で入力欄を空ける
   if (!attempt) { await refreshRoom(); return; }
   sendAttempts.set(groupId, attempt);
   currentAttempt.value = attempt;
   setUnknown(groupId, attempt.clientMessageId);
   sending.value = true;
   error.value = '';
+  failedSend.value = false;
+  void scrollToLatest();
   try {
     const { message } = await sendGroup(props.sessionToken, groupId, attempt);
     if (!alive) return;
@@ -236,8 +272,11 @@ async function submit({ check = false } = {}) {
       sendAttempts.delete(groupId);
       setUnknown(groupId, null);
       currentAttempt.value = null;
-      error.value = '送信できませんでした。入力と添付は残っています。';
+      draft.value = attempt.text;
+      files.value = attempt.savedFiles || [];
+      failedSend.value = true;
     } else {
+      if (!check) { draft.value = attempt.text; files.value = attempt.savedFiles || []; }
       error.value = '送信結果を確認できませんでした。新しい依頼として送り直さず、下のボタンで同じ送信を確認できます。';
     }
   } finally {
@@ -283,13 +322,28 @@ function onComposerKeydown(e) {
 }
 function onComposerKeydownAll(e) {
   onComposerKeydown(e);
-  if (e.defaultPrevented || e.key !== 'Enter' || e.isComposing) return;
-  if (e.metaKey || e.ctrlKey) { e.preventDefault(); void submit(); }
+  if (e.defaultPrevented || e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+  const modified = e.metaKey || e.ctrlKey;
+  if (modified || (props.isWide && props.enterSends && !e.shiftKey && !e.altKey)) {
+    e.preventDefault();
+    void submit();
+  }
 }
 
 async function selectFiles(event) {
   const selection = Array.from(event.target.files || []);
   event.target.value = '';
+  await acceptFiles(selection);
+}
+function onPaste(e) {
+  const list = Array.from(e.clipboardData?.files || []);
+  if (list.length) { e.preventDefault(); void acceptFiles(list); }
+}
+function onDrop(e) {
+  const list = Array.from(e.dataTransfer?.files || []);
+  if (list.length) void acceptFiles(list);
+}
+async function acceptFiles(selection) {
   const groupId = props.groupId;
   const opening = epoch;
   if (!groupId || !room.value || currentAttempt.value || filesBusy.value) return;
@@ -333,6 +387,39 @@ async function selectFiles(event) {
   }
 }
 
+function resizeComposer() {
+  const el = composer.value;
+  if (!el || typeof el.scrollHeight !== 'number') return;
+  el.style.height = 'auto';
+  if (!el.scrollHeight) { el.style.height = ''; return; }
+  const max = Math.min(200, Math.round((window.innerHeight || 600) * 0.4));
+  el.style.height = `${Math.min(el.scrollHeight, max)}px`;
+  el.style.overflowY = el.scrollHeight > max ? 'auto' : 'hidden';
+}
+watch(draft, () => {
+  void nextTick(resizeComposer);
+  try {
+    if (props.groupId) {
+      if (draft.value) sessionStorage.setItem('ai:group-draft:' + props.groupId, draft.value);
+      else sessionStorage.removeItem('ai:group-draft:' + props.groupId);
+    }
+  } catch { /* optional */ }
+});
+const atLatest = ref(true);
+function pinToLatest() {
+  const el = document.querySelector('.thread-screen .messages');
+  if (el) el.scrollTop = el.scrollHeight;
+}
+async function scrollToLatest() { await nextTick(); pinToLatest(); atLatest.value = true; }
+function updateAtLatest() {
+  const bubbles = document.querySelectorAll('.thread-screen .messages .bubble');
+  const last = bubbles[bubbles.length - 1];
+  if (!last) { atLatest.value = true; return; }
+  const composerEl = document.querySelector('.thread-screen .composer');
+  const limit = composerEl ? composerEl.getBoundingClientRect().top : window.innerHeight;
+  atLatest.value = last.getBoundingClientRect().bottom <= limit + 24;
+}
+let scrollListener = null;
 function removeFile(item) {
   const idx = files.value.findIndex((f) => f.id === item.id);
   if (idx >= 0) files.value.splice(idx, 1);
@@ -343,6 +430,8 @@ async function refresh() {
 }
 
 onMounted(() => {
+  scrollListener = () => updateAtLatest();
+  window.addEventListener('scroll', scrollListener, { passive: true });
   pollTimer = setInterval(() => {
     // Long conversations are paged on demand. Never discard pages the user
     // explicitly opened simply because a background refresh reached its cap.
@@ -355,6 +444,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   alive = false;
   clearInterval(pollTimer);
+  if (scrollListener) window.removeEventListener('scroll', scrollListener);
 });
 </script>
 
@@ -364,6 +454,7 @@ onBeforeUnmount(() => {
       :title="room ? room.title : 'グループ'"
       chip-label="グループ"
       chip-class="group"
+      :status-chip="threadStatusChip"
       :meter="threadMeter"
     />
     <p v-if="error" class="error" role="alert">{{ error }}</p>
@@ -375,8 +466,12 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <template v-if="room">
-      <MessageList :messages="displayRows" @quote="quoteReply" />
+      <MessageList :messages="displayRows" :waiting="waitingForReply" @quote="quoteReply" />
       <button v-if="cursor" class="ghost-btn" type="button" :disabled="readingMore || reading" @click="refreshRoom({ more: true })">次の発言を表示</button>
+      <div v-if="failedSend" class="send-failed" role="alert">
+        <p class="send-failed-text"><strong>送信できませんでした。</strong> 入力欄には文を残してあります。</p>
+        <button class="primary-btn send-retry" type="button" :disabled="!maySend" @click="submit()">再送</button>
+      </div>
       <div v-if="currentAttempt && !sending" class="send-failed" role="alert">
         <p class="send-failed-text"><strong>送信結果が未確認です。</strong>別の依頼としての再送は行いません。</p>
         <button class="primary-btn send-retry" type="button" :disabled="reading" @click="submit({ check: true })">送信状況を確認</button>
@@ -395,6 +490,8 @@ onBeforeUnmount(() => {
         :attachments="composerAttachments"
         :attach-error="uploadError"
         :draft-limit="MAX_TEXT"
+        :show-enter-toggle="isWide"
+        :enter-sends="enterSends"
         :mention-list="mentionList"
         :mention-index="mentionPick ? mentionPick.index : -1"
         @submit="submit()"
@@ -402,10 +499,17 @@ onBeforeUnmount(() => {
         @click="updateMentionPick"
         @keydown="onComposerKeydownAll"
         @blur="mentionPick = null"
+        @paste="onPaste"
+        @drop="onDrop"
         @attach-files="selectFiles"
         @remove-attachment="removeFile"
         @mention-pick="pickMention"
-      />
+        @update:enter-sends="emit('update:enterSends', $event)"
+      >
+        <template #top>
+          <button v-if="!atLatest && displayRows.length > 0" class="to-latest" type="button" aria-label="最新へ" @click="scrollToLatest">↓ 最新へ</button>
+        </template>
+      </Composer>
     </template>
   </div>
 </template>

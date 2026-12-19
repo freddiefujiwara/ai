@@ -9,6 +9,7 @@ import { drivePreviewUrl } from '../lib/attachVideo.js';
 // senderName / metaExtra はグループ会話だけが使う小さな追加。
 defineProps({
   messages: { type: Array, default: () => [] },
+  waiting: { type: Boolean, default: false },
 });
 const emit = defineEmits(['quote']);
 
@@ -92,6 +93,7 @@ function onAttachmentError(e) {
         </span>
       </div>
     </template>
+    <p v-if="waiting" class="pending-note"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>返信を待っています（目安1〜2分、最大10分）</p>
   </div>
 </template>
 

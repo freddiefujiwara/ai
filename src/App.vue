@@ -21,6 +21,7 @@ import {
   loadLocalList, saveLocalList, clearLocalList,
 } from './lib/localDb.js';
 import { waitStatus } from './lib/waitStatus.js';
+import { quotedDraft } from './lib/quote.js';
 import { buildMeter } from './lib/meter.js';
 import { normalizeRequests, mergeMessages, sameMessages, messageKey, threadTitle, shouldPoll, formatDateTime, displayTitle, normalizeEngine, engineLabel, isSlackEngine } from './lib/chat.js';
 import { loadEnginePref, saveEnginePref } from './lib/engine.js';
@@ -1649,14 +1650,8 @@ function dateGroupLabel(iso, now = new Date()) {
   if (days <= 7) return '過去7日';
   return 'それ以前';
 }
-// 返信を「> 」付きで入力欄へ引用する (長い返信は先頭の一部だけ)。
-const QUOTE_MAX = 300;
 function quoteReply(m) {
-  const text = String(m.text || '').trim();
-  const cut = text.length > QUOTE_MAX ? text.slice(0, QUOTE_MAX) + '…' : text;
-  const quoted = cut.split('\n').map((l) => '> ' + l).join('\n');
-  const base = draft.value ? draft.value.replace(/\s+$/, '') + '\n\n' : '';
-  draft.value = base + quoted + '\n\n';
+  draft.value = quotedDraft(draft.value, m.text);
   void nextTick(() => {
     const el = document.querySelector('.composer textarea');
     if (el) {
@@ -3589,7 +3584,7 @@ onBeforeUnmount(() => {
       </aside>
       <div v-if="view === 'thread'" class="req-pane">
     <template v-if="currentId && currentEngine === 'group'">
-      <GroupChat v-if="groupAvailable" :session-token="session.token" :group-id="currentId" @unauthorized="handleAuthFailure" />
+      <GroupChat v-if="groupAvailable" :session-token="session.token" :group-id="currentId" :is-wide="isWide" :enter-sends="enterSends" @unauthorized="handleAuthFailure" @update:enter-sends="setEnterSends" />
       <p v-else class="meta" role="status">{{ sessionCheck === 'checking' ? '接続を確認しています…' : 'この環境ではグループを利用できません。' }}</p>
     </template>
     <div v-else class="thread-screen" :class="{ 'new-request-screen': !currentId }">
@@ -3636,9 +3631,8 @@ onBeforeUnmount(() => {
           <div class="skeleton-card skeleton-out"><span class="skeleton-bar skeleton-short"></span></div>
         </div>
       </div>
-      <MessageList v-else :messages="displayMessages" @quote="quoteReply" />
-      <p v-if="waitingForReply" class="pending-note"><span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>返信を待っています（目安1〜2分、最大10分）</p>
-      <p v-if="currentStatus === 'timeout' && !threadLoading" class="error">返信がまだ届いていません。届き次第、ここに表示されます。</p>
+      <MessageList v-else :messages="displayMessages" :waiting="waitingForReply" @quote="quoteReply" />
+            <p v-if="currentStatus === 'timeout' && !threadLoading" class="error">返信がまだ届いていません。届き次第、ここに表示されます。</p>
       <div v-if="!currentId" class="engine-toggle" role="group" aria-label="相手のAIを選ぶ">
         <button
           v-for="engine in chatOptionKeys"
