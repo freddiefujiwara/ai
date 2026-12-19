@@ -30,6 +30,8 @@ import { buildReloadUrl, detectNewVersion } from './lib/versionCheck.js';
 import { registerWebMcpTools } from './webmcp.js';
 import { createWebMcpTools } from './webmcpTools.js';
 import { saveDrafts, takeDrafts, clearDrafts } from './lib/draft.js';
+import { createGroup, sendGroup } from './lib/groupChat.js';
+import { mentionQuery, mentionCandidates, applyMention } from './lib/mention.js';
 import { isAttachableImage, shrinkImage, ATTACH_MAX_COUNT, ATTACH_MAX_BYTES } from './lib/attachImage.js';
 import { compressVideo } from './lib/compressVideo.js';
 import { isAttachableVideo, isVideoAttachment, drivePreviewUrl, videoPreviewUrl, VIDEO_MAX_COUNT, VIDEO_MAX_BYTES } from './lib/attachVideo.js';
@@ -49,7 +51,6 @@ const session = ref(null);
 // Never cache a capability across sessions or infer it from a URL.
 const duetSession = shallowRef(null);
 const groupSession = shallowRef(null);
-const groupId = ref(null);
 const groupAvailable = computed(() => !!session.value && groupSession.value === session.value);
 const duetAvailable = computed(() => !!session.value && duetSession.value === session.value);
 // キャッシュを表示できる状態と、送信可能な状態を分ける。
@@ -132,10 +133,7 @@ const shareLinkInputEl = ref(null);
 function initialView() {
   const r = readRoute();
   if (r.view === 'new' || r.threadId) return 'thread';
-  if (r.view === 'groups') {
-    groupId.value = r.groupId || null;
-    return 'groups';
-  }
+  if (r.view === 'groups') return 'thread'; // 旧グループURLは依頼へ寄せる
   return 'translate';
 }
 // デスクトップ幅 (900px以上) では「依頼」を2ペイン (左: 一覧 / 右: 会話)
@@ -219,9 +217,13 @@ const chatOptions = {
   instinct: { label: 'Instinct', note: 'Slack経由・作業向き' },
   groq: { label: 'Groq', note: '即時応答' },
   duet: { label: 'Duet', note: 'Claude Duet・Slack経由' },
+  group: { label: 'グループ', note: 'Muse・Instinct・Duet' },
 };
-const chatOptionKeys = computed(() => duetAvailable.value
-  ? ['muse-slack', 'instinct', 'groq', 'duet'] : ['instinct', 'muse-slack', 'groq']);
+const chatOptionKeys = computed(() => {
+  const keys = duetAvailable.value
+    ? ['muse-slack', 'instinct', 'groq', 'duet'] : ['instinct', 'muse-slack', 'groq'];
+  return groupAvailable.value ? [...keys, 'group'] : keys;
+});
 // Groq のモデル選択。チャットと翻訳パネルで共有し、エンジンの
 // 好みと同じく端末に覚える (送信時に保存)。サーバー側の許可
 // リスト外は送っても既定に倒れる。
@@ -263,7 +265,8 @@ const composerPlaceholder = computed(() =>
     : effectiveEngine.value === 'instinct' ? 'Instinctへの依頼を書く（Slack経由）'
       : effectiveEngine.value === 'muse-slack' ? 'Museへの依頼を書く（Slack経由）'
         : effectiveEngine.value === 'duet' ? 'Duetへの依頼を書く（Slack経由）'
-          : 'Museへの依頼を書く');
+          : effectiveEngine.value === 'group' ? 'グループへの発言を書く（@Muse / @Instinct / @Duet / @all）'
+            : 'Museへの依頼を書く');
 // 翻訳パネル (DeepL 式の専用画面)。原文・訳先・訳文と実行状態を
 // ここに持ち、Groq のときはブラウザから Groq を直接呼んで即時に
 // 表示し、裏で ai-gas に登録して会話履歴に残す (直接経路が使え
@@ -496,7 +499,39 @@ function setEnterSends(on) {
   enterSends.value = on;
   try { localStorage.setItem(ENTER_SEND_KEY, on ? 'on' : 'off'); } catch { /* 保存できなくても切り替え自体は使える */ }
 }
+const mentionPick = ref(null);
+const mentionList = computed(() => mentionPick.value ? mentionCandidates(mentionPick.value.query) : []);
+function updateMentionPick() {
+  if (effectiveEngine.value !== 'group' || currentId.value) { mentionPick.value = null; return; }
+  const caret = composerTextareaEl.value?.selectionStart ?? draft.value.length;
+  const found = mentionQuery(draft.value, caret);
+  mentionPick.value = found && mentionCandidates(found.query).length ? { ...found, index: 0 } : null;
+}
+function pickMention(name) {
+  const input = composerTextareaEl.value;
+  const caret = input?.selectionStart ?? draft.value.length;
+  if (!mentionPick.value) return;
+  const applied = applyMention(draft.value, mentionPick.value.start, caret, name);
+  draft.value = applied.text;
+  mentionPick.value = null;
+  void nextTick(() => { input?.focus(); input?.setSelectionRange(applied.caret, applied.caret); });
+}
 function onComposerKeydown(e) {
+  if (mentionPick.value && !e.isComposing) {
+    const list = mentionList.value;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const delta = e.key === 'ArrowDown' ? 1 : -1;
+      mentionPick.value = { ...mentionPick.value, index: (mentionPick.value.index + delta + list.length) % list.length };
+      return;
+    }
+    if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault();
+      pickMention(list[mentionPick.value.index]);
+      return;
+    }
+    if (e.key === 'Escape') { mentionPick.value = null; return; }
+  }
   if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
   const modified = e.metaKey || e.ctrlKey;
   if (modified || (isWide.value && enterSends.value && !e.shiftKey && !e.altKey)) {
@@ -508,7 +543,7 @@ const sending = ref(false);
 const optimisticKey = ref(''); // 送信直後の仮表示のキー (showOptimisticOut)
 // 文字数の上限。サーバー(ai-gas)と同じ値: Muse(メール経由)は4000字、
 // Instinct・Muse（Slack経由）と Groq は20000字。
-const PROMPT_LIMITS = { Muse: 4000, instinct: 20000, groq: 20000, 'muse-slack': 20000, duet: 20000 };
+const PROMPT_LIMITS = { Muse: 4000, instinct: 20000, groq: 20000, 'muse-slack': 20000, duet: 20000, group: 18000 };
 const activeEngine = computed(() => normalizeEngine(currentId.value ? currentEngine.value : newEngine.value));
 const draftLimit = computed(() => PROMPT_LIMITS[activeEngine.value] || 4000);
 const draftLength = computed(() => draft.value.trim().length);
@@ -631,9 +666,6 @@ function readRoute() {
 
 // 現在の画面・選択状態が指す URL。
 function currentRouteUrl() {
-  if (view.value === 'groups') {
-    return buildRouteUrl({ base: BASE_URL, view: 'groups', groupId: groupId.value });
-  }
   if (view.value === 'thread' && currentId.value) {
     return buildRouteUrl({
       base: BASE_URL, threadId: currentId.value,
@@ -722,7 +754,10 @@ async function applyScreenRoute(route, { reloadList = true } = {}) {
   stopPolling();
   invalidateThreadLoad();
   if (route.view === 'groups') {
-    openGroups(route.groupId);
+    // 旧 /ai/groups[/<id>] は依頼へ寄せる: IDがあればそのグループ
+    // 会話を、無ければグループ選択の新しい依頼を開く。
+    if (route.groupId) await openThread(route.groupId, { push: false, engine: 'group' });
+    else { openNew(); newEngine.value = 'group'; }
   } else if (route.view === 'new') {
     openNew();
     applyNewRoute(route);
@@ -1078,7 +1113,8 @@ const canSend = computed(() => !!session.value && !shareExchanging.value && !ses
   && sessionConfirmedAt.value !== null && nowMs.value - sessionConfirmedAt.value < SESSION_CONFIRM_MAX_MS
   && nowMs.value >= sessionConfirmedAt.value);
 const canSendChat = computed(() => canSend.value
-  && (effectiveEngine.value !== 'duet' || duetAvailable.value));
+  && (effectiveEngine.value !== 'duet' || duetAvailable.value)
+  && (effectiveEngine.value !== 'group' || groupAvailable.value));
 const sendCheckText = computed(() => {
   if (canSend.value || sessionExpired.value) return '';
   if (shareExchanging.value) return 'ログイン状態を更新しています。';
@@ -1094,6 +1130,7 @@ function retrySessionCheck() {
   void loadList({ background: true });
 }
 function waitChip(r) {
+  if (r.engine === 'group') return { kind: 'replied', label: 'グループ' };
   return waitStatus({
     status: r.status,
     since: r.last_activity_at || r.created_at,
@@ -1516,7 +1553,7 @@ function prefetchUnreadReplies() {
   prefetchedMarkers = prunePrefetchMarkers(prefetchedMarkers, requests.value);
   const targets = prefetchTargets(requests.value, seenMap.value || {}, prefetchedMarkers, currentId.value);
   for (const t of targets) {
-    if (isTempId(t.id)) continue;
+    if (isTempId(t.id) || t.engine === 'group') continue;
     prefetchedMarkers.set(t.id, t.marker);
     void prefetchThread(candidate, t);
   }
@@ -1741,29 +1778,10 @@ async function onSidebarRefresh() {
 // 依頼タブは、依頼の一覧・開いている会話・新しい依頼のすべてを指す。
 const activeTab = computed(() => (view.value === 'thread' ? 'requests' : view.value));
 
-function openGroups(id = null) {
-  stopPolling();
-  invalidateThreadLoad();
-  drawerOpen.value = false;
-  currentId.value = null;
-  groupId.value = id || null;
-  view.value = 'groups';
-  scrollScreenToTop();
-}
-
-function selectGroup(id) {
-  groupId.value = id;
-  syncUrl(true);
-}
-
 // タブの切り替えは履歴に積む (push)。会話から離れるときは URL も
 // その画面のものへ進め、再読み込みで会話が開き直さないようにする。
 function goTab(tab) {
-  if (tab === 'groups') {
-    if (!groupAvailable.value) return;
-    openGroups(groupId.value);
-    syncUrl(true);
-  } else if (tab === 'translate') {
+  if (tab === 'translate') {
     openTranslate();
     syncUrl(true);
   } else if (view.value !== 'thread') {
@@ -2088,7 +2106,7 @@ watch(() => displayMessages.value.length, async (n, prev) => {
 // push=false は「URLは既にその会話を指している」呼び出し用
 // (深リンク起動・ログイン直後・popstate)。存在しない会話だった場合は
 // エラーを一覧側に出し、URLも一覧へ戻す (リトライはしない)。
-async function openThread(id, { push = true } = {}) {
+async function openThread(id, { push = true, engine = null } = {}) {
   stopLanding();
   drawerOpen.value = false;
   const seq = ++threadLoadSeq;
@@ -2118,7 +2136,7 @@ async function openThread(id, { push = true } = {}) {
   currentId.value = id;
   const entry = requests.value.find((r) => r.id === id);
   currentTitle.value = entry?.title || '';
-  currentEngine.value = normalizeEngine(entry?.engine);
+  currentEngine.value = normalizeEngine(engine === 'group' ? 'group' : entry?.engine);
   messages.value = cached ? cached.messages : [];
   if (cached) {
     currentStatus.value = cached.status;
@@ -2129,6 +2147,14 @@ async function openThread(id, { push = true } = {}) {
   editingTitle.value = false;
   confirmDeleteId.value = null;
   view.value = 'thread';
+  if (currentEngine.value === 'group') {
+    // グループ会話の中身は GroupChat が group_read で取る。
+    messages.value = [];
+    currentStatus.value = '';
+    threadLoading.value = false;
+    syncUrl(push);
+    return;
+  }
   threadLoading.value = !cached;
   // 前回の内容 (キャッシュ) を出した直後に、取得を待たず最新へ着地する。
   // 取得後の位置合わせまで画面が中途半端な位置のまま見えるのを防ぐ。
@@ -2197,7 +2223,7 @@ async function onPopState() {
   if (id) {
     if (route.model) groqModel.value = route.model;
     if (view.value === 'thread' && currentId.value === id) return;
-    await openThread(id, { push: false });
+    await openThread(id, { push: false, engine: route.engine });
     return;
   }
   await applyScreenRoute(route);
@@ -2211,7 +2237,7 @@ async function onPopState() {
 // 楽観表示のタイムスタンプ違いが二重表示になるため用意した。
 async function refreshThread({ replace = false, fast = false } = {}) {
   const candidate = session.value;
-  if (!candidate || !currentId.value) return { ok: false, notFound: false };
+  if (!candidate || !currentId.value || currentEngine.value === 'group') return { ok: true, notFound: false };
   // 取得の対象と世代を控える。応答が返るまでの間に別画面・別会話
   // へ移っていたら、その応答は今の画面のものではないので、状態へ
   // 書き込まずに捨てる (前の会話の内容が遷移先に出るのを防ぐ)。
@@ -2735,6 +2761,44 @@ function noteSentInList(id, engine, text, round, status) {
   void refreshListInBackground();
 }
 
+// 新しい依頼で「グループ」を選んだとき: 最初の発言の1行目を
+// グループ名にして作成し、そのまま最初の発言として送る。
+// 作成の応答が失われても同じ作成IDで確認できるよう、試行を
+// sessionStorage に残す (旧グループ画面と同じ流儀)。
+const GROUP_CREATE_KEY = 'ai:group-create-check:v1';
+function freshGroupId() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+function loadGroupCreateAttempt() {
+  try {
+    const a = JSON.parse(sessionStorage.getItem(GROUP_CREATE_KEY) || 'null');
+    return a && /^[a-f0-9]{32}$/.test(a.id) && typeof a.title === 'string' ? a : null;
+  } catch { return null; }
+}
+function keepGroupCreateAttempt(attempt) {
+  try {
+    if (attempt) sessionStorage.setItem(GROUP_CREATE_KEY, JSON.stringify(attempt));
+    else sessionStorage.removeItem(GROUP_CREATE_KEY);
+  } catch { /* optional reconciliation on reload */ }
+}
+
+async function sendNewGroup(text, outAtts, candidate) {
+  const title = text.split('\n')[0].trim().slice(0, 100) || 'グループ';
+  const prev = loadGroupCreateAttempt();
+  const attempt = prev && prev.title === title ? prev : { id: freshGroupId(), title };
+  keepGroupCreateAttempt(attempt);
+  const { group } = await createGroup(candidate.token, attempt.title, attempt.id);
+  if (!group?.id) throw new Error('invalid_group');
+  keepGroupCreateAttempt(null);
+  await sendGroup(candidate.token, group.id, {
+    clientMessageId: freshGroupId(),
+    text,
+    attachments: outAtts.map((a) => ({ fileId: a.fileId })),
+  });
+  return group;
+}
+
 async function send() {
   const text = draft.value.trim();
   if (!text || sending.value || attachmentsUploading.value) return;
@@ -2758,6 +2822,35 @@ async function send() {
       .filter((a) => a.fileId && !a.error)
       .map((a) => ({ name: a.name, url: a.url, fileId: a.fileId, contentType: a.contentType }))
     : [];
+  if (!currentId.value && newEngine.value === 'group') {
+    sending.value = true;
+    threadError.value = '';
+    try {
+      const group = await sendNewGroup(text, outAtts, candidate);
+      if (session.value !== candidate) return;
+      clearDraftFor(sendKey);
+      const now = new Date().toISOString();
+      requests.value = [{
+        id: group.id, engine: 'group', status: 'group', round: 1,
+        created_at: now, last_activity_at: now, title: group.title, preview: '',
+      }, ...requests.value.filter((r) => r.id !== group.id)];
+      currentId.value = group.id;
+      currentEngine.value = 'group';
+      currentTitle.value = group.title;
+      currentStatus.value = '';
+      messages.value = [];
+      view.value = 'thread';
+      syncUrl(true);
+      void refreshListInBackground();
+    } catch (e) {
+      if (!handleAuthFailure(e, candidate) && session.value === candidate) {
+        threadError.value = 'グループを作成できませんでした。入力した文は残ります。もう一度お試しください。';
+      }
+    } finally {
+      sending.value = false;
+    }
+    return;
+  }
   sending.value = true;
   threadError.value = '';
   if (failedSends.value[sendKey]) delete failedSends.value[sendKey];
@@ -3193,7 +3286,7 @@ onMounted(async () => {
       // 保存した会話を先に開いて即表示する (最下部スクロール込み)。
       // 一覧と未送信キューは背景で処理する。
       if (initialRoute.model) groqModel.value = initialRoute.model;
-      const opening = openThread(initialId, { push: false });
+      const opening = openThread(initialId, { push: false, engine: initialRoute.engine });
       void resumeOutbox();
       void loadList();
       await opening;
@@ -3283,7 +3376,6 @@ onBeforeUnmount(() => {
       <span class="nav-tabs" role="tablist" aria-label="画面切替">
         <button type="button" role="tab" :aria-selected="activeTab === 'translate'" :class="{ active: activeTab === 'translate' }" @click="goTab('translate')">翻訳</button>
         <button type="button" role="tab" :aria-selected="activeTab === 'requests'" :class="{ active: activeTab === 'requests' }" @click="goTab('requests')">依頼</button>
-        <button v-if="groupAvailable" type="button" role="tab" :aria-selected="activeTab === 'groups'" :class="{ active: activeTab === 'groups' }" @click="goTab('groups')">グループ</button>
       </span>
       <button
         v-if="!twoPane && view === 'thread'"
@@ -3313,11 +3405,6 @@ onBeforeUnmount(() => {
           <p v-if="bootError" class="error">{{ bootError }}</p>
         </template>
       </section>
-    </template>
-
-    <template v-else-if="view === 'groups'">
-      <GroupChat v-if="groupAvailable" :session-token="session.token" :group-id="groupId" @select="selectGroup" @unauthorized="handleAuthFailure" />
-      <p v-else class="meta" role="status">{{ sessionCheck === 'checking' ? '接続を確認しています…' : 'この環境ではグループを利用できません。' }}</p>
     </template>
 
     <template v-else-if="view === 'translate'">
@@ -3511,12 +3598,12 @@ onBeforeUnmount(() => {
             <details v-if="sideStyled" class="row-menu">
               <summary aria-label="この依頼の操作" title="この依頼の操作">⋯</summary>
               <div class="row-menu-items">
-                <button class="ghost-btn" type="button" @click="renameFromList(row.r, $event)">名前を変更</button>
+                <button v-if="row.r.engine !== 'group'" class="ghost-btn" type="button" @click="renameFromList(row.r, $event)">名前を変更</button>
                 <button class="danger-btn" type="button" @click="askDeleteFromList(row.r)">削除</button>
               </div>
             </details>
             <template v-else>
-              <button class="ghost-btn" type="button" @click="renameFromList(row.r, $event)">名前を変更</button>
+              <button v-if="row.r.engine !== 'group'" class="ghost-btn" type="button" @click="renameFromList(row.r, $event)">名前を変更</button>
               <button class="danger-btn" type="button" @click="askDeleteFromList(row.r)">削除</button>
             </template>
           </template>
@@ -3526,7 +3613,11 @@ onBeforeUnmount(() => {
             </template>
       </aside>
       <div v-if="view === 'thread'" class="req-pane">
-    <div class="thread-screen" :class="{ 'new-request-screen': !currentId }">
+    <template v-if="currentId && currentEngine === 'group'">
+      <GroupChat v-if="groupAvailable" :session-token="session.token" :group-id="currentId" @unauthorized="handleAuthFailure" />
+      <p v-else class="meta" role="status">{{ sessionCheck === 'checking' ? '接続を確認しています…' : 'この環境ではグループを利用できません。' }}</p>
+    </template>
+    <div v-else class="thread-screen" :class="{ 'new-request-screen': !currentId }">
       <div class="thread-head">
         <span class="thread-title">{{ currentId ? title : '新しい依頼' }}</span>
         <span v-if="currentId" class="engine-chip" :class="currentEngine">{{ engineLabel(currentEngine) }}</span>
@@ -3659,13 +3750,19 @@ onBeforeUnmount(() => {
           </div>
         </div>
         <p v-if="effectiveEngine === 'duet' && !duetAvailable" class="meta" role="status">Duetの接続を確認できないため送信できません。入力した文は残ります。</p>
+        <p v-if="effectiveEngine === 'group' && !groupAvailable" class="meta" role="status">グループの接続を確認できないため送信できません。入力した文は残ります。</p>
         <p v-if="attachError" class="error attach-error" role="status">{{ attachError }}</p>
         <p v-if="sessionExpired" class="error" role="alert">ログインの有効期限が切れています。ログアウトして、もう一度ログインしてから送信してください。入力した文は残ります。</p>
         <div v-else-if="sendCheckText" class="meta">
           <span role="status">{{ sendCheckText }}</span>
           <button v-if="sessionCheck !== 'checking' && !shareExchanging" class="ghost-btn session-check-retry" type="button" @click="retrySessionCheck">ログイン状態を確認</button>
         </div>
-        <textarea ref="composerTextareaEl" v-model="draft" rows="2" :placeholder="sessionExpired ? 'ログインの有効期限が切れています' : composerPlaceholder" :disabled="sending || threadLoading || sessionExpired" @input="resizeComposer" @keydown="onComposerKeydown" @paste="onComposerPaste"></textarea>
+        <div v-if="mentionPick && mentionList.length" class="mention-picker" role="listbox" aria-label="メンション候補">
+          <button v-for="(name, i) in mentionList" :key="name" type="button" role="option"
+            :aria-selected="i === mentionPick.index" :class="{ active: i === mentionPick.index }"
+            @mousedown.prevent="pickMention(name)">{{ '@' + name }}</button>
+        </div>
+        <textarea ref="composerTextareaEl" v-model="draft" rows="2" :placeholder="sessionExpired ? 'ログインの有効期限が切れています' : composerPlaceholder" :disabled="sending || threadLoading || sessionExpired" @input="resizeComposer(); updateMentionPick()" @click="updateMentionPick" @keydown="onComposerKeydown" @blur="mentionPick = null" @paste="onComposerPaste"></textarea>
         <div class="composer-actions">
           <button
             v-if="canAttach"

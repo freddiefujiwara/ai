@@ -2733,3 +2733,6 @@ html.fixed-shell .pane-empty {
   min-height: 0;
   height: 100%;
 }
+
+.mention-picker { display: flex; flex-wrap: wrap; gap: .35rem; margin-block: .35rem; }
+.mention-picker button.active { font-weight: bold; outline: 2px solid currentColor; }

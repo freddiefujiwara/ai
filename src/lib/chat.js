@@ -19,6 +19,7 @@ export const ENGINE_LABELS = {
   instinct: 'Instinct',
   'muse-slack': 'Muse（Slack経由）',
   duet: 'Duet',
+  group: 'グループ',
 };
 
 export function normalizeEngine(engine) {
@@ -26,6 +27,7 @@ export function normalizeEngine(engine) {
   if (engine === 'instinct') return 'instinct';
   if (engine === 'muse-slack') return 'muse-slack';
   if (engine === 'duet') return 'duet';
+  if (engine === 'group') return 'group';
   return 'Muse';
 }
 
