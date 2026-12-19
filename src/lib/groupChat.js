@@ -2,17 +2,11 @@ import { postJson } from './api.js';
 
 // Keep group traffic separate from the individual outbox and use POST so
 // session tokens and group contents never appear in query strings.
-export const listGroups = (sessionToken, opts) =>
-  postJson({ action: 'group_list', sessionToken }, opts);
-
 export const readGroup = (sessionToken, groupId, cursor, opts) =>
   postJson({ action: 'group_read', sessionToken, groupId, ...(cursor ? { cursor } : {}) }, opts);
 
 export const createGroup = (sessionToken, title, clientGroupId, opts) =>
   postJson({ action: 'group_create', sessionToken, title, clientGroupId }, { ...opts, retries: 0 });
-
-export const deleteGroup = (sessionToken, groupId, opts) =>
-  postJson({ action: 'group_delete', sessionToken, groupId }, { ...opts, retries: 0 });
 
 export const sendGroup = (sessionToken, groupId, { clientMessageId, text, attachments }, opts) =>
   postJson({
