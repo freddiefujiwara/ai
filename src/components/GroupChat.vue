@@ -8,6 +8,7 @@ import {
   definitelyNotWritten, deliveryLabel, driveAttachmentHref, participantName,
   PARTICIPANTS, readGroup, sendGroup,
 } from '../lib/groupChat.js';
+import { mentionQuery, mentionCandidates, applyMention } from '../lib/mention.js';
 
 const props = defineProps({
   sessionToken: { type: String, required: true },
@@ -27,6 +28,8 @@ const uploadError = ref('');
 const draft = ref('');
 const files = ref([]);
 const composer = ref(null);
+const mentionPick = ref(null); // { start, query, index } | null
+const mentionList = computed(() => mentionPick.value ? mentionCandidates(mentionPick.value.query) : []);
 // Per-room drafts live only in memory and never enter the individual outbox.
 const roomDrafts = new Map();
 const sendAttempts = new Map();
@@ -211,6 +214,40 @@ async function submit({ check = false } = {}) {
   }
 }
 
+function updateMentionPick() {
+  const input = composer.value;
+  const caret = input?.selectionStart ?? draft.value.length;
+  const found = mentionQuery(draft.value, caret);
+  mentionPick.value = found && mentionCandidates(found.query).length
+    ? { ...found, index: 0 } : null;
+}
+
+function pickMention(name) {
+  const input = composer.value;
+  const caret = input?.selectionStart ?? draft.value.length;
+  const pick = mentionPick.value;
+  if (!pick) return;
+  const applied = applyMention(draft.value, pick.start, caret, name);
+  draft.value = applied.text;
+  mentionPick.value = null;
+  void nextTick(() => { input?.focus(); input?.setSelectionRange(applied.caret, applied.caret); });
+}
+
+function onComposerKeydown(e) {
+  if (!mentionPick.value || e.isComposing) return;
+  const list = mentionList.value;
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    const delta = e.key === 'ArrowDown' ? 1 : -1;
+    mentionPick.value = { ...mentionPick.value, index: (mentionPick.value.index + delta + list.length) % list.length };
+  } else if (e.key === 'Enter' || e.key === 'Tab') {
+    e.preventDefault();
+    pickMention(list[mentionPick.value.index]);
+  } else if (e.key === 'Escape') {
+    mentionPick.value = null;
+  }
+}
+
 function insertMention(target) {
   const input = composer.value;
   const start = input?.selectionStart ?? draft.value.length;
@@ -328,10 +365,15 @@ onBeforeUnmount(() => {
           <button v-if="currentAttempt && !sending" type="button" :disabled="reading" @click="submit({ check: true })">送信状況を確認</button>
           <form class="group-composer" @submit.prevent="submit()">
             <div class="group-mentions" aria-label="宛先を挿入">
-              <button v-for="target in ['Muse', 'Instinct', 'Duet', 'all']" :key="target" type="button" :disabled="sending || !!currentAttempt" @click="insertMention(target)">{{ '@' + target }}</button>
+              <button v-for="target in ['Duet', 'Muse', 'Instinct', 'all']" :key="target" type="button" :disabled="sending || !!currentAttempt" @click="insertMention(target)">{{ '@' + target }}</button>
+            </div>
+            <div v-if="mentionPick && mentionList.length" class="mention-picker" role="listbox" aria-label="メンション候補">
+              <button v-for="(name, i) in mentionList" :key="name" type="button" role="option"
+                :aria-selected="i === mentionPick.index" :class="{ active: i === mentionPick.index }"
+                @mousedown.prevent="pickMention(name)">{{ '@' + name }}</button>
             </div>
             <label for="group-message">発言</label>
-            <textarea id="group-message" ref="composer" v-model="draft" rows="4" :maxlength="MAX_TEXT" :disabled="sending || !!currentAttempt" aria-describedby="group-message-help"></textarea>
+            <textarea id="group-message" ref="composer" v-model="draft" rows="4" :maxlength="MAX_TEXT" :disabled="sending || !!currentAttempt" aria-describedby="group-message-help" @input="updateMentionPick" @click="updateMentionPick" @keydown="onComposerKeydown" @blur="mentionPick = null"></textarea>
             <small id="group-message-help" class="meta">メンションなしは記録のみ。@all は3人に送ります。</small>
             <label for="group-attachments">添付（画像・動画）</label>
             <input id="group-attachments" type="file" multiple accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/quicktime,video/webm" :disabled="filesBusy || !!currentAttempt" @change="selectFiles" />
@@ -365,4 +407,6 @@ onBeforeUnmount(() => {
 .group-message-meta time, .group-deliveries { font-size: .85em; }
 .group-message-body { white-space: pre-wrap; margin: .4rem 0; }
 .group-composer button[type="submit"] { justify-self: end; }
+.mention-picker { display: flex; flex-wrap: wrap; gap: .35rem; }
+.mention-picker button.active { font-weight: bold; outline: 2px solid currentColor; }
 </style>

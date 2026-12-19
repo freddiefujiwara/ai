@@ -335,4 +335,28 @@ describe('group chat v1', () => {
     expect(host.querySelectorAll('.group-message')).toHaveLength(2);
     expect(postJson).toHaveBeenCalledWith({ action: 'group_read', sessionToken, groupId: book.id, cursor: 'later' }, undefined);
   });
+
+  it('pops up mention candidates on @ and inserts by tap and keyboard', async () => {
+    mockApi();
+    await mount('/ai/book/group');
+    const field = host.querySelector('#group-message');
+    const type = async (value) => {
+      field.value = value;
+      field.setSelectionRange(value.length, value.length);
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      await settle();
+    };
+    await type('@');
+    expect([...host.querySelectorAll('.mention-picker button')].map((b) => b.textContent))
+      .toEqual(['@Duet', '@Muse', '@Instinct', '@all']);
+    [...host.querySelectorAll('.mention-picker button')].find((b) => b.textContent === '@all')
+      .dispatchEvent(new Event('mousedown', { bubbles: true, cancelable: true }));
+    await settle();
+    expect(field.value).toBe('@all ');
+    await type('@all @I');
+    expect([...host.querySelectorAll('.mention-picker button')].map((b) => b.textContent)).toEqual(['@Instinct']);
+    field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await settle();
+    expect(field.value).toBe('@all @Instinct ');
+  });
 });

@@ -31,6 +31,7 @@ import { registerWebMcpTools } from './webmcp.js';
 import { createWebMcpTools } from './webmcpTools.js';
 import { saveDrafts, takeDrafts, clearDrafts } from './lib/draft.js';
 import { createGroup, sendGroup } from './lib/groupChat.js';
+import { mentionQuery, mentionCandidates, applyMention } from './lib/mention.js';
 import { isAttachableImage, shrinkImage, ATTACH_MAX_COUNT, ATTACH_MAX_BYTES } from './lib/attachImage.js';
 import { compressVideo } from './lib/compressVideo.js';
 import { isAttachableVideo, isVideoAttachment, drivePreviewUrl, videoPreviewUrl, VIDEO_MAX_COUNT, VIDEO_MAX_BYTES } from './lib/attachVideo.js';
@@ -498,7 +499,39 @@ function setEnterSends(on) {
   enterSends.value = on;
   try { localStorage.setItem(ENTER_SEND_KEY, on ? 'on' : 'off'); } catch { /* 保存できなくても切り替え自体は使える */ }
 }
+const mentionPick = ref(null);
+const mentionList = computed(() => mentionPick.value ? mentionCandidates(mentionPick.value.query) : []);
+function updateMentionPick() {
+  if (effectiveEngine.value !== 'group' || currentId.value) { mentionPick.value = null; return; }
+  const caret = composerTextareaEl.value?.selectionStart ?? draft.value.length;
+  const found = mentionQuery(draft.value, caret);
+  mentionPick.value = found && mentionCandidates(found.query).length ? { ...found, index: 0 } : null;
+}
+function pickMention(name) {
+  const input = composerTextareaEl.value;
+  const caret = input?.selectionStart ?? draft.value.length;
+  if (!mentionPick.value) return;
+  const applied = applyMention(draft.value, mentionPick.value.start, caret, name);
+  draft.value = applied.text;
+  mentionPick.value = null;
+  void nextTick(() => { input?.focus(); input?.setSelectionRange(applied.caret, applied.caret); });
+}
 function onComposerKeydown(e) {
+  if (mentionPick.value && !e.isComposing) {
+    const list = mentionList.value;
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      const delta = e.key === 'ArrowDown' ? 1 : -1;
+      mentionPick.value = { ...mentionPick.value, index: (mentionPick.value.index + delta + list.length) % list.length };
+      return;
+    }
+    if (e.key === 'Enter' || e.key === 'Tab') {
+      e.preventDefault();
+      pickMention(list[mentionPick.value.index]);
+      return;
+    }
+    if (e.key === 'Escape') { mentionPick.value = null; return; }
+  }
   if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
   const modified = e.metaKey || e.ctrlKey;
   if (modified || (isWide.value && enterSends.value && !e.shiftKey && !e.altKey)) {
@@ -3724,7 +3757,12 @@ onBeforeUnmount(() => {
           <span role="status">{{ sendCheckText }}</span>
           <button v-if="sessionCheck !== 'checking' && !shareExchanging" class="ghost-btn session-check-retry" type="button" @click="retrySessionCheck">ログイン状態を確認</button>
         </div>
-        <textarea ref="composerTextareaEl" v-model="draft" rows="2" :placeholder="sessionExpired ? 'ログインの有効期限が切れています' : composerPlaceholder" :disabled="sending || threadLoading || sessionExpired" @input="resizeComposer" @keydown="onComposerKeydown" @paste="onComposerPaste"></textarea>
+        <div v-if="mentionPick && mentionList.length" class="mention-picker" role="listbox" aria-label="メンション候補">
+          <button v-for="(name, i) in mentionList" :key="name" type="button" role="option"
+            :aria-selected="i === mentionPick.index" :class="{ active: i === mentionPick.index }"
+            @mousedown.prevent="pickMention(name)">{{ '@' + name }}</button>
+        </div>
+        <textarea ref="composerTextareaEl" v-model="draft" rows="2" :placeholder="sessionExpired ? 'ログインの有効期限が切れています' : composerPlaceholder" :disabled="sending || threadLoading || sessionExpired" @input="resizeComposer(); updateMentionPick()" @click="updateMentionPick" @keydown="onComposerKeydown" @blur="mentionPick = null" @paste="onComposerPaste"></textarea>
         <div class="composer-actions">
           <button
             v-if="canAttach"
