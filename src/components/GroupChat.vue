@@ -5,7 +5,7 @@ import { isAttachableImage, shrinkImage, ATTACH_MAX_COUNT, ATTACH_MAX_BYTES } fr
 import { isAttachableVideo, VIDEO_MAX_BYTES, VIDEO_MAX_COUNT } from '../lib/attachVideo.js';
 import { compressVideo } from '../lib/compressVideo.js';
 import {
-  createGroup, definitelyNotWritten, deliveryLabel, driveAttachmentHref, listGroups, participantName,
+  createGroup, definitelyNotWritten, deleteGroup, deliveryLabel, driveAttachmentHref, listGroups, participantName,
   PARTICIPANTS, readGroup, sendGroup,
 } from '../lib/groupChat.js';
 
@@ -24,6 +24,9 @@ const listing = ref(false);
 const reading = ref(false);
 const readingMore = ref(false);
 const creating = ref(false);
+const confirmDeleteId = ref(null);
+const deletingId = ref(null);
+const deleteError = ref('');
 const sending = ref(false);
 const error = ref('');
 const listError = ref('');
@@ -150,6 +153,28 @@ async function openNew() {
     }
   } finally {
     if (alive) creating.value = false;
+  }
+}
+
+async function removeGroup(group) {
+  if (deletingId.value) return;
+  deletingId.value = group.id;
+  deleteError.value = '';
+  try {
+    await deleteGroup(props.sessionToken, group.id);
+    if (!alive) return;
+    groups.value = groups.value.filter((g) => g.id !== group.id);
+    roomDrafts.delete(group.id);
+    sendAttempts.delete(group.id);
+    setUnknown(group.id, null);
+    confirmDeleteId.value = null;
+    if (props.groupId === group.id) emit('select', null);
+  } catch (err) {
+    if (!alive) return;
+    showAuth(err);
+    deleteError.value = 'グループを削除できませんでした。';
+  } finally {
+    if (alive) deletingId.value = null;
   }
 }
 
@@ -389,10 +414,19 @@ onBeforeUnmount(() => {
         </form>
         <p v-if="createError" class="error" role="alert">{{ createError }}</p>
         <p v-if="listError" class="error" role="alert">{{ listError }}</p>
+        <p v-if="deleteError" class="error" role="alert">{{ deleteError }}</p>
         <p v-if="!listing && !groups.length && !listError" class="meta">まだグループがありません。</p>
         <ul class="group-list">
           <li v-for="group in groups" :key="group.id">
-            <button type="button" :aria-current="group.id === groupId ? 'true' : null" @click="emit('select', group.id)">{{ group.title }}</button>
+            <div class="group-row">
+              <button type="button" :aria-current="group.id === groupId ? 'true' : null" @click="emit('select', group.id)">{{ group.title }}</button>
+              <button v-if="confirmDeleteId !== group.id" class="danger-btn" type="button" :aria-label="group.title + ' を削除'" :disabled="!!deletingId" @click="confirmDeleteId = group.id">削除</button>
+            </div>
+            <div v-if="confirmDeleteId === group.id" class="group-delete-confirm">
+              <p>このグループを削除しますか？一覧から消え、開けなくなります。</p>
+              <button class="danger-btn" type="button" :disabled="deletingId === group.id" @click="removeGroup(group)">{{ deletingId === group.id ? '削除中…' : '本当に削除' }}</button>
+              <button type="button" :disabled="deletingId === group.id" @click="confirmDeleteId = null">やめる</button>
+            </div>
           </li>
         </ul>
       </aside>
@@ -456,7 +490,10 @@ onBeforeUnmount(() => {
 .group-members, .group-list, .group-messages, .group-files, .group-deliveries { list-style: none; padding-left: 0; }
 .group-members, .group-deliveries, .group-mentions { display: flex; flex-wrap: wrap; gap: .35rem .75rem; }
 .group-members li { border: 1px solid var(--border, #b8b8bf); border-radius: 1rem; padding: .15rem .6rem; }
-.group-list button { display: block; width: 100%; text-align: left; margin-block: .25rem; overflow-wrap: anywhere; }
+.group-row { display: flex; gap: .35rem; align-items: stretch; margin-block: .25rem; }
+.group-row > button:first-child { flex: 1; min-width: 0; text-align: left; overflow-wrap: anywhere; }
+.group-delete-confirm { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; margin-block: .25rem .5rem; }
+.group-delete-confirm p { flex-basis: 100%; margin: 0; }
 .group-list button[aria-current="true"] { font-weight: bold; outline: 2px solid currentColor; }
 .group-create, .group-composer { display: grid; gap: .45rem; }
 .group-thread { min-width: 0; }
