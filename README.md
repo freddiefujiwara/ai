@@ -11,14 +11,18 @@ A private web app for chatting with Muse or Groq. The app now lives at [freddief
 
 ## WebMCP (tools for AI agents)
 
-The app registers read-only [WebMCP](https://developer.chrome.com/docs/ai/webmcp) tools on startup (`src/webmcp.js`, `src/webmcpTools.js`), so an AI agent in the browser can read your conversations without clicking through the screen. They use the session you already signed in with and the existing `ai-gas` read actions (`list`, `search`, `result` with `collect=0`). They never send, rename, delete, or mark anything as read, and they do not change the screen.
+The app registers [WebMCP](https://developer.chrome.com/docs/ai/webmcp) tools on startup (`src/webmcp.js`, `src/webmcpTools.js`), so an AI agent in the browser can read your conversations without clicking through the screen. They use the session you already signed in with and the existing `ai-gas` read actions (`list`, `search`, `result` with `collect=0`, and `group_snapshot`). Read tools never send, rename, delete, mark anything as read, or change the screen. Posting and deletion are separate tools.
 
 | Tool | Returns |
 | --- | --- |
-| `list_conversations` | Conversations, newest first: ID, title, engine, status, and whether a reply is unread on this device (text filter, unread only, limit default 20, max 100) |
-| `search_conversations` | Conversations whose messages contain the search text, with a snippet |
-| `get_conversation` | One conversation's messages in order (`user` / `assistant`), trimmed, newest 30 by default |
+| `list_conversations` | Individual and group conversations, newest first: ID, title, engine, status, and whether a reply is unread on this device (text filter, unread only, limit default 20, max 100) |
+| `search_conversations` | Individual chats whose messages contain the search text, with a snippet. Filter group titles with `list_conversations`. |
+| `get_conversation` | Individual or group messages in order, up to 30 by default. Group results also name speakers; use `next_cursor` to continue a long group history. |
 | `list_translations` | Recent translation requests: ID, language codes, status, and the start of the original text |
+| `post_message` | Sends a message and returns its conversation ID |
+| `delete_conversation` | Deletes a conversation by ID |
+
+Group reads require a deployed `ai-gas` with `group_snapshot` and return only messages already visible in the shared thread. They do not import pending agent replies.
 
 AI replies are text that someone else wrote, so the tools are also marked as untrusted content. WebMCP is a Chrome origin trial: the tools only appear in Chrome with the WebMCP flag turned on, or after an origin-trial token is added to the page. Other browsers are not affected. If you are not signed in, each tool returns `{ "error": "..." }`.
 

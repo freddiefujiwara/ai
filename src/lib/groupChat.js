@@ -8,6 +8,9 @@ export const listGroups = (sessionToken, opts) =>
 export const readGroup = (sessionToken, groupId, cursor, opts) =>
   postJson({ action: 'group_read', sessionToken, groupId, ...(cursor ? { cursor } : {}) }, opts);
 
+export const readGroupSnapshot = (sessionToken, groupId, cursor, opts) =>
+  postJson({ action: 'group_snapshot', sessionToken, groupId, ...(cursor ? { cursor } : {}) }, opts);
+
 export const createGroup = (sessionToken, title, clientGroupId, opts) =>
   postJson({ action: 'group_create', sessionToken, title, clientGroupId }, { ...opts, retries: 0 });
 
