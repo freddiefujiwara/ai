@@ -1,0 +1,93 @@
+import { test, expect } from "@playwright/test";
+
+test("group chat: Drive attachment, mention routing, and confirmed replies survive reload", async ({ page }) => {
+  const at = "2026-12-19T08:00:00.000Z";
+  const notes = "今日の写真";
+  const sessionToken = "group-fixture-session";
+  const fixtureUpload = { fileId: "group-fixture-image", name: "test.png", url: "https://lh3.googleusercontent.com/d/group-fixture-image" };
+  let group;
+  let finalReady = false;
+  let lostAttachmentResponse = true;
+  const sent = [];
+  const calls = [];
+  const messages = [];
+  await page.clock.install({ time: new Date(at) });
+  await page.route(/^https:\/\/(?:accounts\.google\.com|fonts\.googleapis\.com|fonts\.gstatic\.com)\//, (route) => route.abort());
+  await page.addInitScript((token) => {
+    localStorage.setItem("ai:session:v1:staging", JSON.stringify({ token, role: "owner", expiresAt: "2999-01-01T00:00:00.000Z" }));
+  }, sessionToken);
+
+  // All API requests, including uploads and posting, are fixtures, never live.
+  await page.route(/script\.google\.com\/macros\//, async (route) => {
+    const request = route.request();
+    const search = new URL(request.url()).searchParams;
+    const body = request.method() === "POST" ? request.postDataJSON() : null;
+    const action = body?.action ?? search.get("action");
+    const succeed = (obj = {}) => route.fulfill({ json: { ok: true, ...obj } });
+    calls.push({ action, method: request.method(), search: search.toString() });
+    switch (action) {
+      case "list": return succeed({ requests: [], capabilities: { groupChat: true } });
+      case "group_list": return succeed({ groups: group ? [group] : [] });
+      case "group_create":
+        group = { id: body.clientGroupId, title: body.title, updatedAt: at };
+        return succeed({ group });
+      case "group_read": {
+        const snapshot = messages.map((m) => ({ ...m, ...(finalReady && m.deliveries?.length
+          ? { deliveries: [{ recipient: "muse", state: "final" }] } : {}) }));
+        if (finalReady) snapshot.push({ id: "reply-1", author: "muse", text: "写真を確認したテスト返信", createdAt: "2026-12-19T08:00:05.000Z" });
+        return succeed({ group, messages: snapshot });
+      }
+      case "upload": return succeed({ attachment: fixtureUpload });
+      case "group_send": {
+        sent.push(body);
+        const message = {
+          id: "sent-" + sent.length,
+          clientMessageId: body.clientMessageId, author: "user", text: body.text, createdAt: at,
+          attachments: body.attachments.length ? [fixtureUpload] : [],
+          deliveries: body.text.startsWith("@Muse") ? [{ recipient: "muse", state: "sent" }] : [],
+        };
+        messages.push(message);
+        if (body.attachments.length && lostAttachmentResponse) {
+          lostAttachmentResponse = false;
+          return route.abort("failed");
+        }
+        return succeed({ message });
+      }
+      default: return route.fulfill({ json: { ok: false, error: "unexpected fixture request" } });
+    }
+  });
+  await page.goto("/ai/staging/");
+  await page.getByRole("tab", { name: "グループ", exact: true }).click();
+  await page.getByLabel("新しいグループ名").fill(notes);
+  await page.getByRole("button", { name: "作成", exact: true }).click();
+  await expect(page.getByRole("heading", { name: notes })).toBeVisible();
+  await expect(page).toHaveURL(/\/ai\/staging\/groups\/[a-f0-9]+$/);
+  await expect(page.getByRole("list", { name: "参加者" }).getByRole("listitem")).toHaveText(["藤原さん", "Muse", "Instinct", "Duet"]);
+
+  const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVQIHWMYAAAAAgAB7eKaogAAAABJRU5ErkJggg==", "base64");
+  await page.getByLabel("添付（画像・動画）").setInputFiles({ name: "test.png", mimeType: "image/png", buffer: png });
+  const submit = page.getByRole("button", { name: "送信", exact: true });
+  await expect(submit).toBeEnabled();
+  await submit.click();
+  // A lost acknowledgment must reconcile through changed read state, without a second POST.
+  await expect(page.getByRole("link", { name: "test.png" })).toHaveAttribute("href", fixtureUpload.url);
+  await expect(page.getByRole("list", { name: "発言" }).locator(".group-message")).toHaveCount(1);
+  expect(sent[0]).toMatchObject({ sessionToken, groupId: group.id, text: "", attachments: [{ fileId: fixtureUpload.fileId }] });
+
+  await page.getByRole("button", { name: "@Muse", exact: true }).click();
+  await expect(page.getByRole("textbox", { name: "発言", exact: true })).toHaveValue("@Muse ");
+  await page.getByRole("textbox", { name: "発言", exact: true }).fill("@Muse 写真を使ってください");
+  await submit.click();
+  await expect(page.getByText("Muse：返信待ち")).toBeVisible();
+  finalReady = true;
+  await page.clock.runFor(16000);
+  await expect(page.getByText("Muse：回答済み")).toBeVisible();
+  await expect(page.getByText("写真を確認したテスト返信")).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("写真を確認したテスト返信")).toBeVisible();
+  await expect(page.getByRole("list", { name: "発言" }).locator(".group-message")).toHaveCount(3);
+  expect(sent).toHaveLength(2);
+  expect(calls.filter(({ action }) => action?.startsWith("group_")).every(({ method, search }) => method === "POST" && search === "")).toBe(true);
+});
+
+// CI: run required checks for this PR.

@@ -1,6 +1,7 @@
 <script setup>
 import { ref, shallowRef, computed, onMounted, onBeforeUnmount, nextTick, watch } from 'vue';
 import TranslateHistory from './components/TranslateHistory.vue';
+import GroupChat from './components/GroupChat.vue';
 import { GOOGLE_CLIENT_ID, API_URL } from './config.js';
 import { loadSession, saveSession, clearSession } from './lib/session.js';
 import { exchangeSession, shareLogin, issueShareLink, ask, answer, result, listRequests, searchRequests, rename, markRead, deleteRequest, deleteAllRequests, uploadImage, uploadVideo } from './lib/api.js';
@@ -45,6 +46,9 @@ const appBase = listPath(BASE_URL);
 const session = ref(null);
 // Never cache a capability across sessions or infer it from a URL.
 const duetSession = shallowRef(null);
+const groupSession = shallowRef(null);
+const groupId = ref(null);
+const groupAvailable = computed(() => !!session.value && groupSession.value === session.value);
 const duetAvailable = computed(() => !!session.value && duetSession.value === session.value);
 // キャッシュを表示できる状態と、送信可能な状態を分ける。
 // 保存済みの期限だけでなく、同じセッションのサーバー応答を使う。
@@ -54,6 +58,7 @@ const SESSION_CONFIRM_MAX_MS = 60_000;
 let sessionCheckEpoch = 0;
 function resetSessionCheck() {
   duetSession.value = null;
+  groupSession.value = null;
   sessionCheckEpoch += 1;
   sessionCheck.value = 'checking';
   sessionConfirmedAt.value = null;
@@ -125,6 +130,10 @@ const shareLinkInputEl = ref(null);
 function initialView() {
   const r = readRoute();
   if (r.view === 'new' || r.threadId) return 'thread';
+  if (r.view === 'groups') {
+    groupId.value = r.groupId || null;
+    return 'groups';
+  }
   return 'translate';
 }
 // デスクトップ幅 (900px以上) では「依頼」を2ペイン (左: 一覧 / 右: 会話)
@@ -620,6 +629,9 @@ function readRoute() {
 
 // 現在の画面・選択状態が指す URL。
 function currentRouteUrl() {
+  if (view.value === 'groups') {
+    return buildRouteUrl({ base: BASE_URL, view: 'groups', groupId: groupId.value });
+  }
   if (view.value === 'thread' && currentId.value) {
     return buildRouteUrl({
       base: BASE_URL, threadId: currentId.value,
@@ -707,7 +719,9 @@ function applyNewRoute(route) {
 async function applyScreenRoute(route, { reloadList = true } = {}) {
   stopPolling();
   invalidateThreadLoad();
-  if (route.view === 'new') {
+  if (route.view === 'groups') {
+    openGroups(route.groupId);
+  } else if (route.view === 'new') {
     openNew();
     applyNewRoute(route);
   } else {
@@ -1554,6 +1568,7 @@ async function loadList({ background = false } = {}) {
     if (session.value !== candidate || sessionCheckEpoch !== epoch) return false;
     if (data?.ok !== true || !Array.isArray(data.requests)) throw new Error('api_error');
     duetSession.value = data.capabilities?.duet === true ? candidate : null;
+    groupSession.value = data.capabilities?.groupChat === true ? candidate : null;
     applyList(data);
     confirmSession(candidate, epoch);
     listLoadedOnce.value = true;
@@ -1563,6 +1578,7 @@ async function loadList({ background = false } = {}) {
     sessionCheck.value = 'failed';
     sessionConfirmedAt.value = null;
     duetSession.value = null;
+    groupSession.value = null;
     if (!background) listError.value = '会話一覧を取得できませんでした。';
     return false;
   } finally {
@@ -1680,7 +1696,7 @@ const listRows = computed(() => {
 });
 
 // 2ペイン表示中か (依頼タブ かつ デスクトップ幅)。
-const twoPane = computed(() => isWide.value && view.value !== 'translate');
+const twoPane = computed(() => isWide.value && view.value === 'thread');
 // サイドバー表示 (PC) かドロワー (スマホ) か。一覧の中身の見せ方が共通。
 const sideStyled = computed(() => twoPane.value || drawerOpen.value);
 // 2ペインのサイドバーの更新: 一覧と、開いている会話をまとめて取り直す。
@@ -1719,14 +1735,33 @@ async function onSidebarRefresh() {
   sidebarRefreshTimer = setTimeout(resetSidebarRefresh, ok ? 1800 : 4500);
 }
 
-// ヘッダーのタブの選択状態。タブは「翻訳」「依頼」の2つ。
+// ヘッダーのタブの選択状態。
 // 依頼タブは、依頼の一覧・開いている会話・新しい依頼のすべてを指す。
-const activeTab = computed(() => (view.value === 'translate' ? 'translate' : 'requests'));
+const activeTab = computed(() => (view.value === 'thread' ? 'requests' : view.value));
+
+function openGroups(id = null) {
+  stopPolling();
+  invalidateThreadLoad();
+  drawerOpen.value = false;
+  currentId.value = null;
+  groupId.value = id || null;
+  view.value = 'groups';
+  scrollScreenToTop();
+}
+
+function selectGroup(id) {
+  groupId.value = id;
+  syncUrl(true);
+}
 
 // タブの切り替えは履歴に積む (push)。会話から離れるときは URL も
 // その画面のものへ進め、再読み込みで会話が開き直さないようにする。
 function goTab(tab) {
-  if (tab === 'translate') {
+  if (tab === 'groups') {
+    if (!groupAvailable.value) return;
+    openGroups(groupId.value);
+    syncUrl(true);
+  } else if (tab === 'translate') {
     openTranslate();
     syncUrl(true);
   } else if (view.value !== 'thread') {
@@ -1794,7 +1829,7 @@ function stopListPolling() {
 // 一覧を表示している間だけ定期取得する (詳細側のポーリングとは別系統)。
 function syncListPolling() {
   // 2ペインでは会話を開いている間も、左の一覧を60秒ごとに更新する。
-  if (session.value && view.value !== 'translate') startListPolling();
+  if (session.value && view.value === 'thread') startListPolling();
   else stopListPolling();
 }
 
@@ -3236,6 +3271,7 @@ onBeforeUnmount(() => {
       <span class="nav-tabs" role="tablist" aria-label="画面切替">
         <button type="button" role="tab" :aria-selected="activeTab === 'translate'" :class="{ active: activeTab === 'translate' }" @click="goTab('translate')">翻訳</button>
         <button type="button" role="tab" :aria-selected="activeTab === 'requests'" :class="{ active: activeTab === 'requests' }" @click="goTab('requests')">依頼</button>
+        <button v-if="groupAvailable" type="button" role="tab" :aria-selected="activeTab === 'groups'" :class="{ active: activeTab === 'groups' }" @click="goTab('groups')">グループ</button>
       </span>
       <button
         v-if="!twoPane && view === 'thread'"
@@ -3265,6 +3301,11 @@ onBeforeUnmount(() => {
           <p v-if="bootError" class="error">{{ bootError }}</p>
         </template>
       </section>
+    </template>
+
+    <template v-else-if="view === 'groups'">
+      <GroupChat v-if="groupAvailable" :session-token="session.token" :group-id="groupId" @select="selectGroup" @unauthorized="handleAuthFailure" />
+      <p v-else class="meta" role="status">{{ sessionCheck === 'checking' ? '接続を確認しています…' : 'この環境ではグループを利用できません。' }}</p>
     </template>
 
     <template v-else-if="view === 'translate'">
