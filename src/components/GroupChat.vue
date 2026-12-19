@@ -6,9 +6,15 @@ import { isAttachableVideo, VIDEO_MAX_BYTES, VIDEO_MAX_COUNT } from '../lib/atta
 import { compressVideo } from '../lib/compressVideo.js';
 import {
   definitelyNotWritten, deliveryLabel, driveAttachmentHref, participantName,
-  PARTICIPANTS, readGroup, sendGroup,
+  readGroup, sendGroup,
 } from '../lib/groupChat.js';
 import { mentionQuery, mentionCandidates, applyMention } from '../lib/mention.js';
+import { renderMarkdown } from '../lib/markdown.js';
+import { withDateSeparators } from '../lib/dateSep.js';
+import { buildMeter } from '../lib/meter.js';
+import ThreadHead from './ThreadHead.vue';
+import MessageList from './MessageList.vue';
+import Composer from './Composer.vue';
 
 const props = defineProps({
   sessionToken: { type: String, required: true },
@@ -27,7 +33,8 @@ const error = ref('');
 const uploadError = ref('');
 const draft = ref('');
 const files = ref([]);
-const composer = ref(null);
+const composerComp = ref(null);
+const composer = computed(() => composerComp.value?.textarea || null);
 const mentionPick = ref(null); // { start, query, index } | null
 const mentionList = computed(() => mentionPick.value ? mentionCandidates(mentionPick.value.query) : []);
 // Per-room drafts live only in memory and never enter the individual outbox.
@@ -49,11 +56,38 @@ const messageRows = computed(() => {
   for (const msg of messages.value) if (msg?.id) rows.set(msg.id, msg);
   return Array.from(rows.values()).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
 });
+const composerAttachments = computed(() => files.value.map((f) => ({
+  ...f, key: f.id, thumb: f.previewUrl || '', removeDisabled: f.uploading || !!currentAttempt.value,
+})));
 const filesBusy = computed(() => files.value.some((f) => f.uploading));
 const filesFailed = computed(() => files.value.some((f) => f.error));
 const maySend = computed(() => !!room.value && !sending.value && !currentAttempt.value
   && !filesBusy.value && !filesFailed.value && (draft.value.trim().length > 0 || files.value.some((f) => f.fileId))
   && draft.value.length <= MAX_TEXT);
+
+const displayRows = computed(() => withDateSeparators(messageRows.value.map((msg) => ({
+  key: msg.id,
+  direction: msg.author === 'user' ? 'out' : 'in',
+  text: msg.text || '',
+  at: msg.createdAt,
+  html: msg.author === 'user' ? null : renderMarkdown(msg.text || ''),
+  senderName: msg.author === 'user' ? '' : participantName(msg.author),
+  metaExtra: (msg.deliveries || []).map((d) => `${participantName(d.recipient)}：${deliveryLabel(d.state)}`).join('　'),
+  attachments: (msg.attachments || []).map((a) => ({ ...a, href: driveAttachmentHref(a.url) || '', video: false })),
+}))));
+const threadMeter = computed(() => buildMeter({
+  messages: messageRows.value.map((m) => ({ direction: m.author === 'user' ? 'out' : 'in', text: m.text || '', at: m.createdAt })),
+  draft: draft.value,
+  engine: 'group',
+  startedAt: messageRows.value[0]?.createdAt || '',
+  now: Date.now(),
+}));
+function quoteReply(msg) {
+  const cut = String(msg.text || '').trim().slice(0, 500);
+  const quoted = cut.split('\n').map((l) => '> ' + l).join('\n');
+  draft.value = (draft.value ? draft.value.replace(/\s+$/, '') + '\n\n' : '') + quoted + '\n\n';
+  void nextTick(() => { composer.value?.focus(); composer.value?.setSelectionRange(draft.value.length, draft.value.length); });
+}
 
 function freshId() {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
@@ -247,15 +281,10 @@ function onComposerKeydown(e) {
     mentionPick.value = null;
   }
 }
-
-function insertMention(target) {
-  const input = composer.value;
-  const start = input?.selectionStart ?? draft.value.length;
-  const end = input?.selectionEnd ?? start;
-  const prefix = draft.value.slice(0, start);
-  const token = (prefix && !/\s$/u.test(prefix) ? ' ' : '') + '@' + target + ' ';
-  draft.value = prefix + token + draft.value.slice(end);
-  void nextTick(() => { input?.focus(); input?.setSelectionRange(start + token.length, start + token.length); });
+function onComposerKeydownAll(e) {
+  onComposerKeydown(e);
+  if (e.defaultPrevented || e.key !== 'Enter' || e.isComposing) return;
+  if (e.metaKey || e.ctrlKey) { e.preventDefault(); void submit(); }
 }
 
 async function selectFiles(event) {
@@ -286,7 +315,7 @@ async function selectFiles(event) {
     }
     const id = ++fileSeq;
     const scoped = files.value;
-    scoped.push({ id, name: file.name, video, uploading: true });
+    scoped.push({ id, name: file.name, video, uploading: true, previewUrl: file.type.startsWith('image/') ? URL.createObjectURL ? URL.createObjectURL(file) : '' : '' });
     const item = scoped.at(-1);
     try {
       const result = video
@@ -330,83 +359,53 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <section class="group-chat" aria-label="グループチャット">
-    <header class="group-header">
-      <h1>{{ room ? room.title : 'グループ' }}</h1>
-      <button type="button" :disabled="reading" @click="refresh">更新</button>
-    </header>
-    <ul class="group-members" aria-label="参加者">
-      <li v-for="name in PARTICIPANTS" :key="name">{{ name }}</li>
-    </ul>
-
-      <div class="group-thread">
-        <p v-if="!room && reading" class="meta" role="status">グループを読み込んでいます…</p>
-        <p v-if="error" class="error" role="alert">{{ error }}</p>
-        <template v-if="room">
-          <p v-if="!messageRows.length" class="meta">まだ発言がありません。</p>
-          <ol v-else class="group-messages" aria-label="発言">
-            <li v-for="msg in messageRows" :key="msg.id" class="group-message">
-              <div class="group-message-meta"><strong>{{ participantName(msg.author) }}</strong> <time v-if="msg.createdAt" :datetime="msg.createdAt">{{ new Date(msg.createdAt).toLocaleString('ja-JP') }}</time></div>
-              <p v-if="msg.text" class="group-message-body">{{ msg.text }}</p>
-              <ul v-if="msg.attachments?.length" class="group-files">
-                <li v-for="(a, index) in msg.attachments" :key="a.fileId || index">
-                  <a v-if="driveAttachmentHref(a.url)" :href="driveAttachmentHref(a.url)" target="_blank" rel="noopener noreferrer">{{ a.name || '添付ファイル' }}</a>
-                  <span v-else>{{ a.name || '添付ファイル' }}（リンクを開けません）</span>
-                </li>
-              </ul>
-              <ul v-if="msg.deliveries?.length" class="group-deliveries" aria-label="配信状況">
-                <li v-for="status in msg.deliveries" :key="status.recipient">{{ participantName(status.recipient) }}：{{ deliveryLabel(status.state) }}</li>
-              </ul>
-            </li>
-          </ol>
-          <button v-if="cursor" type="button" :disabled="readingMore || reading" @click="refreshRoom({ more: true })">次の発言を表示</button>
-
-          <p v-if="currentAttempt && !sending" class="meta" role="status">送信結果が未確認です。別の依頼としての再送は行いません。</p>
-          <button v-if="currentAttempt && !sending" type="button" :disabled="reading" @click="submit({ check: true })">送信状況を確認</button>
-          <form class="group-composer" @submit.prevent="submit()">
-            <div class="group-mentions" aria-label="宛先を挿入">
-              <button v-for="target in ['Duet', 'Muse', 'Instinct', 'all']" :key="target" type="button" :disabled="sending || !!currentAttempt" @click="insertMention(target)">{{ '@' + target }}</button>
-            </div>
-            <div v-if="mentionPick && mentionList.length" class="mention-picker" role="listbox" aria-label="メンション候補">
-              <button v-for="(name, i) in mentionList" :key="name" type="button" role="option"
-                :aria-selected="i === mentionPick.index" :class="{ active: i === mentionPick.index }"
-                @mousedown.prevent="pickMention(name)">{{ '@' + name }}</button>
-            </div>
-            <label for="group-message">発言</label>
-            <textarea id="group-message" ref="composer" v-model="draft" rows="4" :maxlength="MAX_TEXT" :disabled="sending || !!currentAttempt" aria-describedby="group-message-help" @input="updateMentionPick" @click="updateMentionPick" @keydown="onComposerKeydown" @blur="mentionPick = null"></textarea>
-            <small id="group-message-help" class="meta">メンションなしは記録のみ。@all は3人に送ります。</small>
-            <label for="group-attachments">添付（画像・動画）</label>
-            <input id="group-attachments" type="file" multiple accept="image/png,image/jpeg,image/webp,image/gif,video/mp4,video/quicktime,video/webm" :disabled="filesBusy || !!currentAttempt" @change="selectFiles" />
-            <small class="meta">添付は従来どおり、Driveのリンクを知っている人が開けます。</small>
-            <ul v-if="files.length" class="group-files" aria-label="送信前の添付">
-              <li v-for="file in files" :key="file.id">
-                {{ file.name }}<span v-if="file.uploading">（保存中）</span><span v-else-if="file.error">（保存に失敗）</span>
-                <button type="button" :aria-label="file.name + ' を外す'" :disabled="file.uploading || !!currentAttempt" @click="removeFile(file)">外す</button>
-              </li>
-            </ul>
-            <p v-if="uploadError" class="error" role="alert">{{ uploadError }}</p>
-            <button class="primary-btn" type="submit" :disabled="!maySend">{{ sending ? '送信中…' : '送信' }}</button>
-          </form>
-        </template>
+  <div class="thread-screen" aria-label="グループチャット">
+    <ThreadHead
+      :title="room ? room.title : 'グループ'"
+      chip-label="グループ"
+      chip-class="group"
+      :meter="threadMeter"
+    />
+    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <div v-if="!room && reading" class="meta thread-loading" role="status" aria-busy="true">
+      <p class="loading-line"><span class="spinner"></span>会話を読み込んでいます…</p>
+      <div class="skeleton-cards" aria-hidden="true">
+        <div class="skeleton-card skeleton-in"><span class="skeleton-bar"></span><span class="skeleton-bar skeleton-short"></span></div>
+        <div class="skeleton-card skeleton-out"><span class="skeleton-bar skeleton-short"></span></div>
       </div>
-  </section>
+    </div>
+    <template v-if="room">
+      <MessageList :messages="displayRows" @quote="quoteReply" />
+      <button v-if="cursor" class="ghost-btn" type="button" :disabled="readingMore || reading" @click="refreshRoom({ more: true })">次の発言を表示</button>
+      <div v-if="currentAttempt && !sending" class="send-failed" role="alert">
+        <p class="send-failed-text"><strong>送信結果が未確認です。</strong>別の依頼としての再送は行いません。</p>
+        <button class="primary-btn send-retry" type="button" :disabled="reading" @click="submit({ check: true })">送信状況を確認</button>
+      </div>
+      <Composer
+        ref="composerComp"
+        v-model="draft"
+        textarea-id="group-message"
+        aria-label="発言"
+        :maxlength="MAX_TEXT"
+        placeholder="グループへの発言を書く（@Muse / @Instinct / @Duet / @all）"
+        :textarea-disabled="sending || !!currentAttempt"
+        :sending="sending"
+        :submit-disabled="!maySend"
+        :attach-disabled="filesBusy || !!currentAttempt"
+        :attachments="composerAttachments"
+        :attach-error="uploadError"
+        :draft-limit="MAX_TEXT"
+        :mention-list="mentionList"
+        :mention-index="mentionPick ? mentionPick.index : -1"
+        @submit="submit()"
+        @input="updateMentionPick"
+        @click="updateMentionPick"
+        @keydown="onComposerKeydownAll"
+        @blur="mentionPick = null"
+        @attach-files="selectFiles"
+        @remove-attachment="removeFile"
+        @mention-pick="pickMention"
+      />
+    </template>
+  </div>
 </template>
-
-<style scoped>
-.group-chat { max-width: 70rem; margin-inline: auto; padding: .75rem; }
-.group-header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
-.group-header h1, .group-thread h2 { margin: 0; overflow-wrap: anywhere; }
-.group-members, .group-messages, .group-files, .group-deliveries { list-style: none; padding-left: 0; }
-.group-members, .group-deliveries, .group-mentions { display: flex; flex-wrap: wrap; gap: .35rem .75rem; }
-.group-members li { border: 1px solid var(--border, #b8b8bf); border-radius: 1rem; padding: .15rem .6rem; }
-.group-composer { display: grid; gap: .45rem; }
-.group-thread { min-width: 0; }
-.group-thread textarea { box-sizing: border-box; width: 100%; }
-.group-message { padding: .65rem .75rem; border-block-start: 1px solid var(--border, #b8b8bf); overflow-wrap: anywhere; }
-.group-message-meta { display: flex; flex-wrap: wrap; gap: .3rem .75rem; align-items: baseline; }
-.group-message-meta time, .group-deliveries { font-size: .85em; }
-.group-message-body { white-space: pre-wrap; margin: .4rem 0; }
-.group-composer button[type="submit"] { justify-self: end; }
-.mention-picker { display: flex; flex-wrap: wrap; gap: .35rem; }
-.mention-picker button.active { font-weight: bold; outline: 2px solid currentColor; }
-</style>

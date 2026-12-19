@@ -63,7 +63,7 @@ async function mount(path, capability = true) {
   listRequests.mockImplementation(async () => ({
     ok: true,
     requests: capability === true ? currentRooms.map((g) => ({
-      id: g.id, title: g.title, engine: 'group', status: 'group', round: 1,
+      id: g.id, title: g.title, engine: 'group', status: 'replied', round: 1,
       created_at: g.updatedAt, last_activity_at: g.updatedAt, preview: '',
     })) : [],
     capabilities: { groupChat: capability },
@@ -129,6 +129,21 @@ describe('group chat v1', () => {
     expect(button('グループMuse・Instinct・Duet')).toBeTruthy();
   });
 
+  it('group row shows normal status chip and unread dot, opening marks it read', async () => {
+    mockApi({ rooms: [book] });
+    localStorage.setItem('ai:seen:v1', '{}');
+    await mount('/ai/new/instinct');
+    const row = [...host.querySelectorAll('.request-row')].find((b) => b.textContent.includes('ブログ'));
+    expect(row.textContent).toContain('返信あり');
+    expect(row.textContent).toContain('グループ');
+    expect(row.textContent).toContain('往復 1');
+    expect(row.querySelector('.unread-dot')).toBeTruthy();
+    row.click();
+    await settle();
+    const after = [...host.querySelectorAll('.request-row')].find((b) => b.textContent.includes('ブログ'));
+    expect(after.querySelector('.unread-dot')).toBeNull();
+  });
+
   it('creates a group from a new request: first line becomes the title, then opens it', async () => {
     const rooms = [book];
     const sent = [];
@@ -153,8 +168,7 @@ describe('group chat v1', () => {
     }), { retries: 0 });
     expect(sent[0]).toMatchObject({ text: '新規グループ\n@all よろしく', attachments: [] });
     expect(window.location.pathname).toMatch(/^\/ai\/[a-f0-9]+\/group$/);
-    expect(host.querySelector('.group-header h1').textContent).toBe('新規グループ');
-    expect([...host.querySelectorAll('.group-members li')].map((n) => n.textContent)).toEqual(['藤原さん','Muse','Instinct','Duet']);
+    expect(host.querySelector('.thread-title').textContent).toBe('新規グループ');
   });
 
   it('sends existing Drive file IDs and renders awaiting, receipt, unclassified reply and final separately', async () => {
@@ -180,23 +194,26 @@ describe('group chat v1', () => {
     });
     uploadImage.mockResolvedValue({ ok: true, attachment: { fileId: 'drive-123', name: 'sample.png' } });
     await mount('/ai/book/group');
-    const fileInput = host.querySelector('#group-attachments');
+    const fileInput = host.querySelector('.composer .attach-input');
     Object.defineProperty(fileInput, 'files', { value: [new File(['x'], 'sample.png', { type: 'image/png' })] });
     fileInput.dispatchEvent(new Event('change', { bubbles: true }));
     await settle();
-    click('@Muse');
+    enter('group-message', '@');
+    await settle();
+    [...host.querySelectorAll('.mention-picker button')].find((b) => b.textContent === '@Muse')
+      .dispatchEvent(new Event('mousedown', { bubbles: true, cancelable: true }));
     await settle();
     expect(host.querySelector('#group-message').value).toBe('@Muse ');
     enter('group-message', PERSON_TEXT);
-    submit('.group-composer');
+    submit('.composer');
     await settle();
     expect(postJson).toHaveBeenCalledWith({
       action: 'group_send', sessionToken, groupId: book.id,
       clientMessageId: expect.any(String), text: PERSON_TEXT, attachments: [{ fileId: 'drive-123' }],
     }, { retries: 0 });
     expect(host.textContent).toContain('Muse：返信待ち');
-    expect(host.querySelector('.group-message a')?.rel).toBe('noopener noreferrer');
-    expect(host.querySelector('.group-message a')?.href).toBe('https://lh3.googleusercontent.com/d/drive-123');
+    expect(host.querySelector('.bubble a')?.rel).toBe('noopener noreferrer');
+    expect(host.querySelector('.bubble a')?.href).toBe('https://lh3.googleusercontent.com/d/drive-123');
     await vi.advanceTimersByTimeAsync(15000);
     expect(host.textContent).toContain('Muse：受付済み');
     await vi.advanceTimersByTimeAsync(15000);
@@ -204,7 +221,7 @@ describe('group chat v1', () => {
     await vi.advanceTimersByTimeAsync(15000);
     expect(host.textContent).toContain('Muse：回答済み');
     expect(host.textContent).toContain('回答本文');
-    expect(host.querySelectorAll('.group-message')).toHaveLength(2);
+    expect(host.querySelectorAll('.bubble')).toHaveLength(2);
   });
 
   it('does not resend an unknown transport outcome except with the same ID after a deliberate check', async () => {
@@ -214,10 +231,10 @@ describe('group chat v1', () => {
     });
     await mount('/ai/book/group');
     enter('group-message', '@all 確認してください');
-    submit('.group-composer');
+    submit('.composer');
     await settle();
     expect(host.textContent).toContain('送信結果が未確認');
-    expect(host.querySelectorAll('.group-message')).toHaveLength(0);
+    expect(host.querySelectorAll('.bubble')).toHaveLength(0);
     expect(host.querySelector('#group-message').value).toBe('@all 確認してください');
     await vi.advanceTimersByTimeAsync(45000);
     expect(calls).toHaveLength(1);
@@ -243,11 +260,11 @@ describe('group chat v1', () => {
     [...host.querySelectorAll('.request-row')].find((b) => b.textContent.includes('ブログ')).click();
     await settle();
     expect(host.querySelector('#group-message').value).toBe('下書きA');
-    submit('.group-composer');
+    submit('.composer');
     await settle();
     expect(host.querySelector('#group-message').value).toBe('');
     expect(host.textContent).not.toContain('送信結果が未確認');
-    expect(host.querySelectorAll('.group-message')).toHaveLength(1);
+    expect(host.querySelectorAll('.bubble')).toHaveLength(1);
   });
 
   it('persists the same create ID across a lost acknowledgment and a refresh', async () => {
@@ -276,14 +293,14 @@ describe('group chat v1', () => {
     await mount('/ai/new/group');
     await write();
     expect(ids).toEqual([ids[0], ids[0]]);
-    expect(host.querySelector('.group-header h1')?.textContent).toBe('同じ作成');
+    expect(host.querySelector('.thread-title')?.textContent).toBe('同じ作成');
   });
 
   it('retains editable input for a definitive rejection before any write', async () => {
     mockApi({ send: () => { throw new Error('invalid attachments'); } });
     await mount('/ai/book/group');
     enter('group-message', '    @all コードとして扱う');
-    submit('.group-composer');
+    submit('.composer');
     await settle();
     expect(postJson).toHaveBeenCalledWith(expect.objectContaining({ action: 'group_send', text: '    @all コードとして扱う' }), { retries: 0 });
     expect(host.querySelector('#group-message').value).toBe('    @all コードとして扱う');
@@ -300,7 +317,7 @@ describe('group chat v1', () => {
       return body.id;
     } });
     await mount('/ai/book/group');
-    expect(host.querySelector('.group-header h1').textContent).toBe('ブログ');
+    expect(host.querySelector('.thread-title').textContent).toBe('ブログ');
     const row = [...host.querySelectorAll('.request-item')].find((li) => li.textContent.includes('ブログ'));
     [...row.querySelectorAll('button')].find((b) => b.textContent.trim() === '削除').click();
     await settle();
@@ -332,7 +349,7 @@ describe('group chat v1', () => {
       ? { messages: [...messages('muse', '両方に出る'), ...messages('duet', '後で届いた', { createdAt: '2026-12-19T08:02:00Z' })] }
       : { messages: messages('muse', '両方に出る'), nextCursor: 'later' } });
     await mount('/ai/book/group');
-    expect(host.querySelectorAll('.group-message')).toHaveLength(2);
+    expect(host.querySelectorAll('.bubble')).toHaveLength(2);
     expect(postJson).toHaveBeenCalledWith({ action: 'group_read', sessionToken, groupId: book.id, cursor: 'later' }, undefined);
   });
 

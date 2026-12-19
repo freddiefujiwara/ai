@@ -27,7 +27,7 @@ test("group chat: Drive attachment, mention routing, and confirmed replies survi
     calls.push({ action, method: request.method(), search: search.toString() });
     switch (action) {
       case "list": return succeed({ requests: group ? [{
-        id: group.id, title: group.title, engine: "group", status: "group", round: 1,
+        id: group.id, title: group.title, engine: "group", status: "pending", round: 1,
         created_at: at, last_activity_at: at, preview: "",
       }] : [], capabilities: { groupChat: true } });
       case "group_list": return succeed({ groups: group ? [group] : [] });
@@ -64,21 +64,21 @@ test("group chat: Drive attachment, mention routing, and confirmed replies survi
   await page.getByRole("button", { name: /グループ/ }).click();
   await page.locator(".composer textarea").fill(notes);
   await page.getByRole("button", { name: "送信", exact: true }).click();
-  await expect(page.getByRole("heading", { name: notes })).toBeVisible();
+  await expect(page.locator(".thread-title")).toHaveText(notes);
   await expect(page).toHaveURL(/\/ai\/staging\/[a-f0-9]+\/group$/);
-  await expect(page.getByRole("list", { name: "参加者" }).getByRole("listitem")).toHaveText(["藤原さん", "Muse", "Instinct", "Duet"]);
-
+  
   const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVQIHWMYAAAAAgAB7eKaogAAAABJRU5ErkJggg==", "base64");
-  await page.getByLabel("添付（画像・動画）").setInputFiles({ name: "test.png", mimeType: "image/png", buffer: png });
+  await page.locator(".composer .attach-input").setInputFiles({ name: "test.png", mimeType: "image/png", buffer: png });
   const submit = page.getByRole("button", { name: "送信", exact: true });
   await expect(submit).toBeEnabled();
   await submit.click();
   // A lost acknowledgment must reconcile through changed read state, without a second POST.
   await expect(page.getByRole("link", { name: "test.png" })).toHaveAttribute("href", fixtureUpload.url);
-  await expect(page.getByRole("list", { name: "発言" }).locator(".group-message")).toHaveCount(2);
+  await expect(page.locator(".messages .bubble")).toHaveCount(2);
   expect(sent[1]).toMatchObject({ sessionToken, groupId: group.id, text: "", attachments: [{ fileId: fixtureUpload.fileId }] });
 
-  await page.getByRole("button", { name: "@Muse", exact: true }).click();
+  await page.getByRole("textbox", { name: "発言", exact: true }).fill("@");
+  await page.getByRole("option", { name: "@Muse", exact: true }).click();
   await expect(page.getByRole("textbox", { name: "発言", exact: true })).toHaveValue("@Muse ");
   await page.getByRole("textbox", { name: "発言", exact: true }).fill("@Muse 写真を使ってください");
   await submit.click();
@@ -89,7 +89,7 @@ test("group chat: Drive attachment, mention routing, and confirmed replies survi
   await expect(page.getByText("写真を確認したテスト返信")).toBeVisible();
   await page.reload();
   await expect(page.getByText("写真を確認したテスト返信")).toBeVisible();
-  await expect(page.getByRole("list", { name: "発言" }).locator(".group-message")).toHaveCount(4);
+  await expect(page.locator(".messages .bubble")).toHaveCount(4);
   expect(sent).toHaveLength(3);
   expect(calls.filter(({ action }) => action?.startsWith("group_")).every(({ method, search }) => method === "POST" && search === "")).toBe(true);
 });

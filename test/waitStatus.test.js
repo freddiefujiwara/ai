@@ -27,6 +27,7 @@ describe('waitStatus', () => {
     expect(waitStatus({ status: 'timeout', since: T0, now: at(12) })).toEqual({ kind: 'timeout', label: '返信待ち 12分' });
   });
   it('replied is 返信あり', () => {
+    expect(waitStatus({ status: 'sent', since: T0, now: at(99) })).toEqual({ kind: 'pending', label: '送信済み' });
     expect(waitStatus({ status: 'replied', since: T0, now: at(99) })).toEqual({ kind: 'replied', label: '返信あり' });
   });
   it('a local send failure wins over every server status', () => {
