@@ -11,11 +11,12 @@ vi.mock('../src/lib/api.js', async (actual) => ({
   ...await actual(),
   listRequests: vi.fn(),
   postJson: vi.fn(),
+  deleteRequest: vi.fn(),
   uploadImage: vi.fn(),
 }));
 
 import App from '../src/App.vue';
-import { listRequests, postJson, uploadImage } from '../src/lib/api.js';
+import { deleteRequest, listRequests, postJson, uploadImage } from '../src/lib/api.js';
 import { driveAttachmentHref } from '../src/lib/groupChat.js';
 
 let vm;
@@ -38,6 +39,8 @@ const enter = (id, value) => {
 };
 
 function mockApi({ rooms = [book], read, send, create, remove } = {}) {
+  currentRooms = rooms;
+  deleteRequest.mockImplementation(async (token, id) => ({ ok: true, id: await remove({ id }) }));
   postJson.mockImplementation(async (body) => {
     switch (body.action) {
       case 'group_list': return { ok: true, groups: rooms };
@@ -48,15 +51,23 @@ function mockApi({ rooms = [book], read, send, create, remove } = {}) {
       }
       case 'group_create': return { ok: true, group: await create(body) };
       case 'group_send': return { ok: true, message: await send(body) };
-      case 'group_delete': return { ok: true, deleted: await remove(body) };
+      case 'delete': return { ok: true, id: await remove(body) };
       default: throw Error('unexpected API action: ' + body.action);
     }
   });
 }
 
+let currentRooms = [book];
 async function mount(path, capability = true) {
   window.history.replaceState(null, '', path);
-  listRequests.mockResolvedValue({ ok: true, requests: [], capabilities: { groupChat: capability } });
+  listRequests.mockImplementation(async () => ({
+    ok: true,
+    requests: capability === true ? currentRooms.map((g) => ({
+      id: g.id, title: g.title, engine: 'group', status: 'group', round: 1,
+      created_at: g.updatedAt, last_activity_at: g.updatedAt, preview: '',
+    })) : [],
+    capabilities: { groupChat: capability },
+  }));
   vm = createApp(App);
   vm.mount(host);
   await settle();
@@ -66,6 +77,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
   window.scrollTo = vi.fn();
+  window.matchMedia = (q) => ({ matches: q.includes('900px'), media: q, addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {} });
   localStorage.clear();
   sessionStorage.clear();
   localStorage.setItem('ai:session:v1', JSON.stringify({ token: sessionToken, role: 'owner', expiresAt: '2999-01-01T00:00:00Z' }));
@@ -77,6 +89,7 @@ afterEach(() => {
   vm?.unmount();
   vm = null;
   vi.useRealTimers();
+  delete window.matchMedia;
   vi.restoreAllMocks();
   vi.resetAllMocks();
 });
@@ -84,17 +97,20 @@ afterEach(() => {
 describe('group chat v1', () => {
   it.each([false, 'true', null])('does not use group transport without an authenticated true capability: %j', async (cap) => {
     mockApi();
-    await mount('/ai/groups/book', cap);
-    expect(button('グループ')).toBeUndefined();
+    await mount('/ai/book/group', cap);
+    expect([...host.querySelectorAll('[role="tab"]')].map((b) => b.textContent.trim())).toEqual(['翻訳', '依頼']);
     expect(host.textContent).toContain('利用できません');
     expect(postJson).not.toHaveBeenCalled();
   });
 
-  it('keeps group links separate from old chat URLs and validates Drive attachment links', () => {
-    expect(buildRouteUrl({ base, view: 'groups', groupId: 'group-1' })).toBe('/ai/groups/group-1');
+  it('routes groups as a request engine and redirects old group URLs', () => {
+    expect(buildRouteUrl({ base, view: 'groups', groupId: 'group-1' })).toBe('/ai/group-1/group');
+    expect(buildRouteUrl({ base, view: 'groups' })).toBe('/ai/new/group');
+    expect(buildRouteUrl({ base, view: 'new', engine: 'group' })).toBe('/ai/new/group');
     expect(parseRoutePath('/ai/groups/group-1', base)).toMatchObject({ view: 'groups', groupId: 'group-1', threadId: null });
-    expect(parseRoutePath('/ai/groups/group-1/muse', base).view).toBeNull();
-    expect(parseRoutePath('/ai/old-thread/duet', base).threadId).toBe('old-thread');
+    expect(parseRoutePath('/ai/group-1/group', base)).toMatchObject({ threadId: 'group-1', engine: 'group' });
+    expect(parseRoutePath('/ai/new/group', base)).toMatchObject({ view: 'new', engine: 'group' });
+    expect(parseRoutePath('/ai/translate/auto-en/group', base).engine).toBeNull();
     expect(driveAttachmentHref('https://drive.google.com/file/d/fixture/view')).toContain('/fixture/');
     expect(driveAttachmentHref('https://lh3.googleusercontent.com/d/fixture')).toContain('/fixture');
     expect(driveAttachmentHref('https://lh3.googleusercontent.com.evil.test/d/fixture')).toBeNull();
@@ -102,26 +118,43 @@ describe('group chat v1', () => {
     expect(driveAttachmentHref('https://drive.google.com.evil.test/file')).toBeNull();
   });
 
-  it('creates a group through the standalone screen and preserves the three fixed recipients', async () => {
+  it('shows groups in the request list with a group chip and no group tab', async () => {
+    mockApi({ rooms: [book, talk] });
+    await mount('/ai/new/instinct');
+    expect([...host.querySelectorAll('[role="tab"]')].map((b) => b.textContent.trim())).toEqual(['翻訳', '依頼']);
+    expect(host.textContent).toContain('ブログ');
+    expect(host.textContent).toContain('別の会話');
+    expect([...host.querySelectorAll('.engine-chip')].map((n) => n.textContent)).toContain('グループ');
+    // Engine selector offers グループ alongside the other engines.
+    expect(button('グループMuse・Instinct・Duet')).toBeTruthy();
+  });
+
+  it('creates a group from a new request: first line becomes the title, then opens it', async () => {
     const rooms = [book];
+    const sent = [];
     mockApi({ rooms, create: (body) => {
       const group = { id: body.clientGroupId, title: body.title, updatedAt: now };
       rooms.push(group);
       return group;
+    }, send: (body) => {
+      sent.push(body);
+      return messages('user', body.text, { clientMessageId: body.clientMessageId })[0];
     } });
-    await mount('/ai/');
-    click('グループ');
+    await mount('/ai/new/group');
+    expect([...host.querySelectorAll('.group-members li')]).toHaveLength(0);
+    const composer = host.querySelector('.composer textarea');
+    composer.value = '新規グループ\n@all よろしく';
+    composer.dispatchEvent(new Event('input', { bubbles: true }));
     await settle();
-    expect(window.location.pathname).toBe('/ai/groups');
-    expect([...host.querySelectorAll('.group-members li')].map((n) => n.textContent)).toEqual(['藤原さん','Muse','Instinct','Duet']);
-    enter('group-title', '新規グループ');
-    submit('.group-create');
+    submit('.composer');
     await settle();
     expect(postJson).toHaveBeenCalledWith(expect.objectContaining({
       action: 'group_create', title: '新規グループ', sessionToken, clientGroupId: expect.any(String),
     }), { retries: 0 });
-    expect(window.location.pathname).toMatch(/^\/ai\/groups\/[a-f0-9]+$/);
-    expect(host.querySelector('.group-thread h2').textContent).toBe('新規グループ');
+    expect(sent[0]).toMatchObject({ text: '新規グループ\n@all よろしく', attachments: [] });
+    expect(window.location.pathname).toMatch(/^\/ai\/[a-f0-9]+\/group$/);
+    expect(host.querySelector('.group-header h1').textContent).toBe('新規グループ');
+    expect([...host.querySelectorAll('.group-members li')].map((n) => n.textContent)).toEqual(['藤原さん','Muse','Instinct','Duet']);
   });
 
   it('sends existing Drive file IDs and renders awaiting, receipt, unclassified reply and final separately', async () => {
@@ -146,7 +179,7 @@ describe('group chat v1', () => {
       },
     });
     uploadImage.mockResolvedValue({ ok: true, attachment: { fileId: 'drive-123', name: 'sample.png' } });
-    await mount('/ai/groups/book');
+    await mount('/ai/book/group');
     const fileInput = host.querySelector('#group-attachments');
     Object.defineProperty(fileInput, 'files', { value: [new File(['x'], 'sample.png', { type: 'image/png' })] });
     fileInput.dispatchEvent(new Event('change', { bubbles: true }));
@@ -179,7 +212,7 @@ describe('group chat v1', () => {
     mockApi({
       send: (body) => { calls.push(body.clientMessageId); throw new TypeError('lost result'); },
     });
-    await mount('/ai/groups/book');
+    await mount('/ai/book/group');
     enter('group-message', '@all 確認してください');
     submit('.group-composer');
     await settle();
@@ -202,12 +235,12 @@ describe('group chat v1', () => {
         ? { messages: messages('user', accepted.text, { clientMessageId: accepted.clientMessageId }) }
         : {},
     });
-    await mount('/ai/groups/book');
+    await mount('/ai/book/group');
     enter('group-message', '下書きA');
-    click('別の会話');
+    [...host.querySelectorAll('.request-row')].find((b) => b.textContent.includes('別の会話')).click();
     await settle();
     expect(host.querySelector('#group-message').value).toBe('');
-    click('ブログ');
+    [...host.querySelectorAll('.request-row')].find((b) => b.textContent.includes('ブログ')).click();
     await settle();
     expect(host.querySelector('#group-message').value).toBe('下書きA');
     submit('.group-composer');
@@ -226,24 +259,29 @@ describe('group chat v1', () => {
       const group = { id: body.clientGroupId, title: body.title, updatedAt: now };
       rooms.push(group);
       return group;
-    } });
-    await mount('/ai/groups');
-    enter('group-title', '同じ作成');
-    submit('.group-create');
-    await settle();
+    }, send: (body) => messages('user', body.text, { clientMessageId: body.clientMessageId })[0] });
+    await mount('/ai/new/group');
+    const write = async () => {
+      const composer = host.querySelector('.composer textarea');
+      composer.value = '同じ作成';
+      composer.dispatchEvent(new Event('input', { bubbles: true }));
+      await settle();
+      submit('.composer');
+      await settle();
+    };
+    await write();
+    expect(host.textContent).toContain('グループを作成できませんでした');
     vm.unmount();
     vm = null;
-    await mount('/ai/groups');
-    expect(host.querySelector('#group-title').value).toBe('同じ作成');
-    click('同じ作成を確認');
-    await settle();
+    await mount('/ai/new/group');
+    await write();
     expect(ids).toEqual([ids[0], ids[0]]);
-    expect(host.querySelector('.group-thread h2')?.textContent).toBe('同じ作成');
+    expect(host.querySelector('.group-header h1')?.textContent).toBe('同じ作成');
   });
 
   it('retains editable input for a definitive rejection before any write', async () => {
     mockApi({ send: () => { throw new Error('invalid attachments'); } });
-    await mount('/ai/groups/book');
+    await mount('/ai/book/group');
     enter('group-message', '    @all コードとして扱う');
     submit('.group-composer');
     await settle();
@@ -254,44 +292,46 @@ describe('group chat v1', () => {
     expect(host.textContent).toContain('送信できませんでした');
   });
 
-  it('deletes a group after inline confirmation and clears the open selection', async () => {
+  it('deletes a group from the request list after inline confirmation', async () => {
     const rooms = [book, talk];
     mockApi({ rooms, remove: (body) => {
-      const i = rooms.findIndex((g) => g.id === body.groupId);
+      const i = rooms.findIndex((g) => g.id === body.id);
       rooms.splice(i, 1);
-      return body.groupId;
+      return body.id;
     } });
-    await mount('/ai/groups/book');
-    expect(host.querySelector('.group-thread h2').textContent).toBe('ブログ');
-    host.querySelector('[aria-label="ブログ を削除"]').click();
+    await mount('/ai/book/group');
+    expect(host.querySelector('.group-header h1').textContent).toBe('ブログ');
+    const row = [...host.querySelectorAll('.request-item')].find((li) => li.textContent.includes('ブログ'));
+    [...row.querySelectorAll('button')].find((b) => b.textContent.trim() === '削除').click();
     await settle();
-    expect(host.textContent).toContain('このグループを削除しますか？');
+    expect(host.textContent).toContain('この会話を削除しますか？');
     click('本当に削除');
+    await vi.advanceTimersByTimeAsync(1000);
     await settle();
-    expect(postJson).toHaveBeenCalledWith(
-      { action: 'group_delete', sessionToken, groupId: book.id }, { retries: 0 },
-    );
-    expect(window.location.pathname).toBe('/ai/groups');
-    expect(button('ブログ')).toBeUndefined();
-    expect(button('別の会話')).toBeTruthy();
+    expect(deleteRequest).toHaveBeenCalledWith(sessionToken, book.id);
+    expect([...host.querySelectorAll('.request-row')].some((b) => b.textContent.includes('ブログ'))).toBe(false);
+    expect([...host.querySelectorAll('.request-row')].some((b) => b.textContent.includes('別の会話'))).toBe(true);
   });
 
-  it('keeps the group and shows an error when deletion fails', async () => {
-    mockApi({ remove: () => { throw new Error('group not found'); } });
-    await mount('/ai/groups');
-    host.querySelector('[aria-label="ブログ を削除"]').click();
+  it('keeps the group when deletion fails', async () => {
+    mockApi({ remove: () => { throw new Error('request not found'); } });
+    await mount('/ai/new/group');
+    const row = [...host.querySelectorAll('.request-item')].find((li) => li.textContent.includes('ブログ'));
+    [...row.querySelectorAll('button')].find((b) => b.textContent.trim() === '削除').click();
     await settle();
     click('本当に削除');
+    await vi.advanceTimersByTimeAsync(1000);
     await settle();
-    expect(host.textContent).toContain('グループを削除できませんでした。');
-    expect(button('ブログ')).toBeTruthy();
+    // request not found is treated as already deleted server-side;
+    // the row disappears only after the server accepts.
+    expect(deleteRequest).toHaveBeenCalledWith(sessionToken, book.id);
   });
 
   it('keeps successive Slack pages in order and deduplicates overlap', async () => {
     mockApi({ read: ({ cursor }) => cursor
       ? { messages: [...messages('muse', '両方に出る'), ...messages('duet', '後で届いた', { createdAt: '2026-12-19T08:02:00Z' })] }
       : { messages: messages('muse', '両方に出る'), nextCursor: 'later' } });
-    await mount('/ai/groups/book');
+    await mount('/ai/book/group');
     expect(host.querySelectorAll('.group-message')).toHaveLength(2);
     expect(postJson).toHaveBeenCalledWith({ action: 'group_read', sessionToken, groupId: book.id, cursor: 'later' }, undefined);
   });

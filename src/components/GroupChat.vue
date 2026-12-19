@@ -5,7 +5,7 @@ import { isAttachableImage, shrinkImage, ATTACH_MAX_COUNT, ATTACH_MAX_BYTES } fr
 import { isAttachableVideo, VIDEO_MAX_BYTES, VIDEO_MAX_COUNT } from '../lib/attachVideo.js';
 import { compressVideo } from '../lib/compressVideo.js';
 import {
-  createGroup, definitelyNotWritten, deleteGroup, deliveryLabel, driveAttachmentHref, listGroups, participantName,
+  definitelyNotWritten, deliveryLabel, driveAttachmentHref, participantName,
   PARTICIPANTS, readGroup, sendGroup,
 } from '../lib/groupChat.js';
 
@@ -13,32 +13,20 @@ const props = defineProps({
   sessionToken: { type: String, required: true },
   groupId: { type: String, default: null },
 });
-const emit = defineEmits(['select', 'unauthorized']);
+const emit = defineEmits(['unauthorized']);
 
-const groups = ref([]);
 const room = ref(null);
 const messages = ref([]);
 const cursor = ref(null);
 let expandedHistory = false;
-const listing = ref(false);
 const reading = ref(false);
 const readingMore = ref(false);
-const creating = ref(false);
-const confirmDeleteId = ref(null);
-const deletingId = ref(null);
-const deleteError = ref('');
 const sending = ref(false);
 const error = ref('');
-const listError = ref('');
-const createError = ref('');
 const uploadError = ref('');
-const title = ref('');
 const draft = ref('');
 const files = ref([]);
 const composer = ref(null);
-const CREATE_KEY = 'ai:group-create-check:v1';
-const createAttempt = ref(loadCreateAttempt());
-if (createAttempt.value) title.value = createAttempt.value.title;
 // Per-room drafts live only in memory and never enter the individual outbox.
 const roomDrafts = new Map();
 const sendAttempts = new Map();
@@ -46,7 +34,6 @@ const currentAttempt = ref(null);
 let alive = true;
 let epoch = 0;
 let readSeq = 0;
-let listSeq = 0;
 let fileSeq = 0;
 let pollTimer = null;
 const POLL_MS = 15000;
@@ -70,19 +57,9 @@ function freshId() {
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
-function loadCreateAttempt() {
-  try {
-    const attempt = JSON.parse(sessionStorage.getItem(CREATE_KEY) || 'null');
-    return attempt && /^[a-f0-9]{32}$/.test(attempt.id) && typeof attempt.title === 'string' ? attempt : null;
-  } catch { return null; }
-}
-
-function keepCreateAttempt(attempt) {
-  createAttempt.value = attempt;
-  try {
-    if (attempt) sessionStorage.setItem(CREATE_KEY, JSON.stringify(attempt));
-    else sessionStorage.removeItem(CREATE_KEY);
-  } catch { /* optional reconciliation on reload */ }
+const current = (groupId, opening = epoch) => alive && epoch === opening && groupId === props.groupId;
+function showAuth(err) {
+  if (alive && err?.message === 'unauthorized') emit('unauthorized', err);
 }
 
 function readUnknown() {
@@ -97,85 +74,6 @@ function setUnknown(groupId, messageId) {
   if (messageId) pending[groupId] = messageId;
   else delete pending[groupId];
   try { sessionStorage.setItem(UNKNOWN_KEY, JSON.stringify(pending)); } catch { /* optional reconciliation on reload */ }
-}
-
-const current = (groupId, opening = epoch) => alive && epoch === opening && groupId === props.groupId;
-function showAuth(err) {
-  if (alive && err?.message === 'unauthorized') emit('unauthorized', err);
-}
-
-async function refreshGroups() {
-  const seq = ++listSeq;
-  listing.value = true;
-  listError.value = '';
-  try {
-    const data = await listGroups(props.sessionToken);
-    if (!alive || seq !== listSeq) return;
-    if (!Array.isArray(data.groups)) throw new Error('invalid_group_list');
-    groups.value = data.groups.filter((g) => g?.id);
-    if (createAttempt.value && groups.value.some((g) => g.clientGroupId === createAttempt.value.id || g.id === createAttempt.value.id)) {
-      keepCreateAttempt(null);
-      title.value = '';
-      createError.value = '';
-    }
-  } catch (err) {
-    if (!alive || seq !== listSeq) return;
-    showAuth(err);
-    listError.value = 'グループ一覧を取得できませんでした。';
-  } finally {
-    if (alive && seq === listSeq) listing.value = false;
-  }
-}
-
-async function openNew() {
-  if (creating.value || !title.value.trim()) return;
-  const wasPending = !!createAttempt.value;
-  const attempt = createAttempt.value || { id: freshId(), title: title.value.trim() };
-  keepCreateAttempt(attempt);
-  creating.value = true;
-  createError.value = '';
-  try {
-    const { group } = await createGroup(props.sessionToken, attempt.title, attempt.id);
-    if (!alive) return;
-    if (!group?.id) throw new Error('invalid_group');
-    groups.value = [group, ...groups.value.filter((g) => g.id !== group.id)];
-    keepCreateAttempt(null);
-    title.value = '';
-    emit('select', group.id);
-  } catch (err) {
-    if (!alive) return;
-    showAuth(err);
-    if (!wasPending && definitelyNotWritten(err)) {
-      keepCreateAttempt(null);
-      createError.value = 'グループを作成できませんでした。内容や接続状態を確認してください。';
-    } else {
-      createError.value = '作成結果を確認できませんでした。確認し直す場合は同じ作成IDを使用します。';
-    }
-  } finally {
-    if (alive) creating.value = false;
-  }
-}
-
-async function removeGroup(group) {
-  if (deletingId.value) return;
-  deletingId.value = group.id;
-  deleteError.value = '';
-  try {
-    await deleteGroup(props.sessionToken, group.id);
-    if (!alive) return;
-    groups.value = groups.value.filter((g) => g.id !== group.id);
-    roomDrafts.delete(group.id);
-    sendAttempts.delete(group.id);
-    setUnknown(group.id, null);
-    confirmDeleteId.value = null;
-    if (props.groupId === group.id) emit('select', null);
-  } catch (err) {
-    if (!alive) return;
-    showAuth(err);
-    deleteError.value = 'グループを削除できませんでした。';
-  } finally {
-    if (alive) deletingId.value = null;
-  }
 }
 
 function clearDraft(groupId) {
@@ -375,11 +273,10 @@ function removeFile(item) {
 }
 
 async function refresh() {
-  await Promise.all([refreshGroups(), refreshRoom()]);
+  await refreshRoom();
 }
 
 onMounted(() => {
-  void refreshGroups();
   pollTimer = setInterval(() => {
     // Long conversations are paged on demand. Never discard pages the user
     // explicitly opened simply because a background refresh reached its cap.
@@ -398,43 +295,15 @@ onBeforeUnmount(() => {
 <template>
   <section class="group-chat" aria-label="グループチャット">
     <header class="group-header">
-      <h1>グループ</h1>
-      <button type="button" :disabled="listing || reading" @click="refresh">更新</button>
+      <h1>{{ room ? room.title : 'グループ' }}</h1>
+      <button type="button" :disabled="reading" @click="refresh">更新</button>
     </header>
     <ul class="group-members" aria-label="参加者">
       <li v-for="name in PARTICIPANTS" :key="name">{{ name }}</li>
     </ul>
 
-    <div class="group-layout">
-      <aside aria-label="グループ一覧">
-        <form class="group-create" @submit.prevent="openNew">
-          <label for="group-title">新しいグループ名</label>
-          <input id="group-title" v-model="title" maxlength="100" :disabled="creating || !!createAttempt" />
-          <button type="submit" :disabled="creating || !title.trim()">{{ createAttempt && !creating ? '同じ作成を確認' : '作成' }}</button>
-        </form>
-        <p v-if="createError" class="error" role="alert">{{ createError }}</p>
-        <p v-if="listError" class="error" role="alert">{{ listError }}</p>
-        <p v-if="deleteError" class="error" role="alert">{{ deleteError }}</p>
-        <p v-if="!listing && !groups.length && !listError" class="meta">まだグループがありません。</p>
-        <ul class="group-list">
-          <li v-for="group in groups" :key="group.id">
-            <div class="group-row">
-              <button type="button" :aria-current="group.id === groupId ? 'true' : null" @click="emit('select', group.id)">{{ group.title }}</button>
-              <button v-if="confirmDeleteId !== group.id" class="danger-btn" type="button" :aria-label="group.title + ' を削除'" :disabled="!!deletingId" @click="confirmDeleteId = group.id">削除</button>
-            </div>
-            <div v-if="confirmDeleteId === group.id" class="group-delete-confirm">
-              <p>このグループを削除しますか？一覧から消え、開けなくなります。</p>
-              <button class="danger-btn" type="button" :disabled="deletingId === group.id" @click="removeGroup(group)">{{ deletingId === group.id ? '削除中…' : '本当に削除' }}</button>
-              <button type="button" :disabled="deletingId === group.id" @click="confirmDeleteId = null">やめる</button>
-            </div>
-          </li>
-        </ul>
-      </aside>
-
       <div class="group-thread">
-        <h2 v-if="room">{{ room.title }}</h2>
-        <p v-else-if="!groupId" class="meta">グループを作成するか、一覧から選んでください。</p>
-        <p v-else-if="reading" class="meta" role="status">グループを読み込んでいます…</p>
+        <p v-if="!room && reading" class="meta" role="status">グループを読み込んでいます…</p>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <template v-if="room">
           <p v-if="!messageRows.length" class="meta">まだ発言がありません。</p>
@@ -478,7 +347,6 @@ onBeforeUnmount(() => {
           </form>
         </template>
       </div>
-    </div>
   </section>
 </template>
 
@@ -486,24 +354,15 @@ onBeforeUnmount(() => {
 .group-chat { max-width: 70rem; margin-inline: auto; padding: .75rem; }
 .group-header { display: flex; align-items: center; justify-content: space-between; gap: .75rem; }
 .group-header h1, .group-thread h2 { margin: 0; overflow-wrap: anywhere; }
-.group-layout { display: grid; grid-template-columns: minmax(11rem, 16rem) minmax(0, 1fr); gap: 1rem; }
-.group-members, .group-list, .group-messages, .group-files, .group-deliveries { list-style: none; padding-left: 0; }
+.group-members, .group-messages, .group-files, .group-deliveries { list-style: none; padding-left: 0; }
 .group-members, .group-deliveries, .group-mentions { display: flex; flex-wrap: wrap; gap: .35rem .75rem; }
 .group-members li { border: 1px solid var(--border, #b8b8bf); border-radius: 1rem; padding: .15rem .6rem; }
-.group-row { display: flex; gap: .35rem; align-items: stretch; margin-block: .25rem; }
-.group-row > button:first-child { flex: 1; min-width: 0; text-align: left; overflow-wrap: anywhere; }
-.group-delete-confirm { display: flex; flex-wrap: wrap; gap: .35rem; align-items: center; margin-block: .25rem .5rem; }
-.group-delete-confirm p { flex-basis: 100%; margin: 0; }
-.group-list button[aria-current="true"] { font-weight: bold; outline: 2px solid currentColor; }
-.group-create, .group-composer { display: grid; gap: .45rem; }
+.group-composer { display: grid; gap: .45rem; }
 .group-thread { min-width: 0; }
-.group-thread textarea, .group-create input { box-sizing: border-box; width: 100%; }
+.group-thread textarea { box-sizing: border-box; width: 100%; }
 .group-message { padding: .65rem .75rem; border-block-start: 1px solid var(--border, #b8b8bf); overflow-wrap: anywhere; }
 .group-message-meta { display: flex; flex-wrap: wrap; gap: .3rem .75rem; align-items: baseline; }
 .group-message-meta time, .group-deliveries { font-size: .85em; }
 .group-message-body { white-space: pre-wrap; margin: .4rem 0; }
 .group-composer button[type="submit"] { justify-self: end; }
-@media (max-width: 640px) {
-  .group-layout { grid-template-columns: minmax(0, 1fr); }
-}
 </style>

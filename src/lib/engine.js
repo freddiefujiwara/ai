@@ -10,7 +10,7 @@ export function loadEnginePref(storage = localStorage) {
   try {
     const engine = normalizeEngine(storage.getItem(ENGINE_PREF_KEY));
     // メール経由はUIから削除したため、保存済みの好みは Instinct へ倒す。
-    return engine === 'Muse' ? 'instinct' : engine;
+    return engine === 'Muse' || engine === 'group' ? 'instinct' : engine;
   } catch {
     return 'instinct';
   }

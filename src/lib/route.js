@@ -10,7 +10,8 @@
 //         翻訳画面。from は原文言語 (auto | ja | en | zh)、to は
 //         訳先言語 (ja | en | zh)。言語対を省いた translate だけ
 //         でもよい (その場合は既定に倒す)。
-//   groups[/<グループID>]  グループ会話（個別会話と別のルート）。
+//   groups[/<グループID>]  旧グループ画面のURL。依頼へ寄せる互換用
+//         (一覧相当の新しい依頼 / <ID>/group へ読み替える)。
 //   new[/<engine>[/<modelKey>]]
 //         新しい会話。例: new/groq/20b、new/muse。
 //   <会話ID>[/<engine>[/<modelKey>]]
@@ -86,8 +87,8 @@ export function threadIdFromPath(pathname, base) {
 // 旧クエリ共通)、書き出しは常に 'muse' にそろえる。開いた URL
 // に旧表記が残っていれば、App.vue の syncUrl が表示直後に
 // 'muse' のパスへ replaceState で置き換える。
-const ENGINE_TO_URL_SEGMENT = { Muse: 'muse', groq: 'groq', instinct: 'instinct', 'muse-slack': 'muse-slack', duet: 'duet' };
-const ENGINE_FROM_URL_SEGMENT = { muse: 'Muse', groq: 'groq', instinct: 'instinct', 'muse-slack': 'muse-slack', duet: 'duet', claude: 'Muse' };
+const ENGINE_TO_URL_SEGMENT = { Muse: 'muse', groq: 'groq', instinct: 'instinct', 'muse-slack': 'muse-slack', duet: 'duet', group: 'group' };
+const ENGINE_FROM_URL_SEGMENT = { muse: 'Muse', groq: 'groq', instinct: 'instinct', 'muse-slack': 'muse-slack', duet: 'duet', group: 'group', claude: 'Muse' };
 
 export function engineToParam(engine) {
   return ENGINE_TO_URL_SEGMENT[engine] || 'muse';
@@ -181,7 +182,7 @@ export function parseRoutePath(pathname, base) {
       restSegs = tail.slice(1);
     }
     const eng = parseEngineSegments(restSegs);
-    return eng ? { ...EMPTY_ROUTE, view: 'translate', from, to, ...eng, engine: eng.engine === 'duet' ? null : eng.engine } : { ...EMPTY_ROUTE };
+    return eng ? { ...EMPTY_ROUTE, view: 'translate', from, to, ...eng, engine: eng.engine === 'duet' || eng.engine === 'group' ? null : eng.engine } : { ...EMPTY_ROUTE };
   }
   if (isThreadId(head)) {
     const eng = parseEngineSegments(tail);
@@ -211,7 +212,9 @@ export function buildRouteUrl({
 } = {}) {
   const b = normalizeBase(base);
   if (view === 'groups') {
-    return `${b}groups${typeof groupId === 'string' && ID_PATTERN.test(groupId) ? `/${groupId}` : ''}`;
+    // 旧URLの組み立てはしない。グループは依頼の一種として表す。
+    return typeof groupId === 'string' && ID_PATTERN.test(groupId)
+      ? `${b}${groupId}/group` : `${b}new/group`;
   }
   if (threadId) {
     return `${threadPath(threadId, base)}${engineSegments(engine, model).map((s) => `/${s}`).join('')}`;
@@ -219,7 +222,7 @@ export function buildRouteUrl({
   const v = ROUTE_VIEWS.includes(view) ? view : 'translate';
   if (v === 'new') return `${b}new/${engineSegments(engine, model).join('/')}`;
   const pair = `${parseFromParam(from) || TRANSLATE_SOURCE_AUTO}-${parseToParam(to) || 'en'}`;
-  return `${b}translate/${pair}/${engineSegments(engine === 'duet' ? 'groq' : engine, model).join('/')}`;
+  return `${b}translate/${pair}/${engineSegments(engine === 'duet' || engine === 'group' ? 'groq' : engine, model).join('/')}`;
 }
 
 // 一時アクセスリンクのハッシュ断片 (#share=<token>) から token
