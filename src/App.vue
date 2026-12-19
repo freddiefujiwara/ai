@@ -27,6 +27,8 @@ import { loadSeen, saveSeen, seedSeen, markSeen, pruneSeen, unreadIds } from './
 import { prefetchTargets, prunePrefetchMarkers } from './lib/prefetch.js';
 import { renderMarkdown } from './lib/markdown.js';
 import { buildReloadUrl, detectNewVersion } from './lib/versionCheck.js';
+import { registerWebMcpTools } from './webmcp.js';
+import { createWebMcpTools } from './webmcpTools.js';
 import { saveDrafts, takeDrafts, clearDrafts } from './lib/draft.js';
 import { isAttachableImage, shrinkImage, ATTACH_MAX_COUNT, ATTACH_MAX_BYTES } from './lib/attachImage.js';
 import { compressVideo } from './lib/compressVideo.js';
@@ -3141,7 +3143,15 @@ function onAttachmentError(e) {
   else if (img) img.style.display = 'none';
 }
 
+// WebMCP: ブラウザの AI エージェント向けに読み取り専用のツールを登録する
+// (対応していないブラウザでは何もしない)。アンマウントで登録を外す。
+let webMcpController = null;
+
 onMounted(async () => {
+  webMcpController = registerWebMcpTools(createWebMcpTools({
+    getSession: () => session.value,
+    getSeen: () => seenMap.value,
+  }));
   nowTimer = setInterval(() => { nowMs.value = Date.now(); }, 30_000);
   // scroll は泡立たないので capture で拾う (メッセージ欄の内部スクロール用)。
   document.addEventListener('scroll', updateAtLatest, { capture: true, passive: true });
@@ -3209,6 +3219,8 @@ onMounted(async () => {
 });
 
 onBeforeUnmount(() => {
+  if (webMcpController) webMcpController.abort();
+  webMcpController = null;
   resetManualRefresh();
   resetSidebarRefresh();
   if (copiedTimer) clearTimeout(copiedTimer);
