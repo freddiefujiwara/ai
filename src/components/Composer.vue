@@ -30,7 +30,7 @@ const emit = defineEmits([
 
 const textarea = ref(null);
 const attachInput = ref(null);
-defineExpose({ textarea, attachInput });
+defineExpose({ textarea });
 
 const draftLength = computed(() => props.modelValue.trim().length);
 const draftTooLong = computed(() => props.draftLimit > 0 && draftLength.value > props.draftLimit);

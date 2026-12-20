@@ -38,7 +38,7 @@ import { createGroup, sendGroup } from './lib/groupChat.js';
 import { mentionQuery, mentionCandidates, applyMention } from './lib/mention.js';
 import { isAttachableImage, shrinkImage, ATTACH_MAX_COUNT, ATTACH_MAX_BYTES } from './lib/attachImage.js';
 import { compressVideo } from './lib/compressVideo.js';
-import { isAttachableVideo, isVideoAttachment, drivePreviewUrl, videoPreviewUrl, VIDEO_MAX_COUNT, VIDEO_MAX_BYTES } from './lib/attachVideo.js';
+import { isAttachableVideo, isVideoAttachment, videoPreviewUrl, VIDEO_MAX_COUNT, VIDEO_MAX_BYTES } from './lib/attachVideo.js';
 import {
   TRANSLATE_LANGS, TRANSLATE_SOURCE_AUTO, detectLang, translateLangLabel,
   buildTranslateRequest, extractOriginalText, isTranslateRequest,
@@ -366,7 +366,6 @@ const attachmentsUploading = computed(() => attachments.value.some((a) => a.uplo
 const attachError = ref('');
 const composerComp = ref(null);
 const composerTextareaEl = computed(() => composerComp.value?.textarea || null);
-const attachInputEl = computed(() => composerComp.value?.attachInput || null);
 watch(draft, () => { void nextTick(resizeComposer); });
 watch([view, currentId], () => { void nextTick(resizeComposer); });
 
@@ -461,10 +460,6 @@ async function addAttachmentFiles(files) {
 function removeAttachment(item) {
   attachments.value = attachments.value.filter((a) => a.key !== item.key);
   attachError.value = '';
-}
-
-function onAttachButtonClick() {
-  if (attachInputEl.value) attachInputEl.value.click();
 }
 
 function onAttachInputChange(e) {
