@@ -38,16 +38,11 @@ jobs:
         run: npm test
 
       - name: Inject API secret
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: sed -i -e 's@<API>@${{ secrets.API }}@g' src/config.js
 
       - name: Build
         run: npm run build --if-present
-
-      - name: Build staging variant into dist/staging
-        run: |
-          npm run build:staging
-          mkdir -p dist/staging
-          cp -r dist-staging/* dist/staging/
 
       - name: "Deploy to gh-pages 🚀"
         uses: JamesIves/github-pages-deploy-action@releases/v3
@@ -56,3 +51,25 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BRANCH: gh-pages
           FOLDER: dist
+  # Preserve the required GitHub Actions check without publishing any preview.
+  e2e:
+    if: ${{ github.event_name == 'pull_request' }}
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.0-noble
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install dependencies
+        run: npm ci
+      - name: Build the local-only browser fixture
+        run: |
+          sed -i 's@<API>@https://script.google.com/macros/s/local-cutover-fixture/exec@' src/config.js
+          npm run build:staging
+      - name: Run the browser checks with no external requests
+        env:
+          HOME: /root
+        run: npx playwright test e2e/staging.check.js --config playwright.cutover.config.js
