@@ -19,13 +19,7 @@ export const sendGroup = (sessionToken, groupId, { clientMessageId, text, attach
 
 export const PARTICIPANTS = Object.freeze({ user: '藤原さん', muse: 'Muse', instinct: 'Instinct', duet: 'Duet' });
 
-export const DELIVERY_LABEL = Object.freeze({
-  pending: '送信待ち', sent: '返信待ち', receipt: '受付済み', reply: '返信あり・完了未確認',
-  final: '回答済み', unknown: '送信結果未確認', failed: '送信失敗',
-});
-
 export const participantName = (key) => Object.hasOwn(PARTICIPANTS, key) ? PARTICIPANTS[key] : '送信者不明';
-export const deliveryLabel = (key) => Object.hasOwn(DELIVERY_LABEL, key) ? DELIVERY_LABEL[key] : '状態未確認';
 
 export function driveAttachmentHref(value) {
   try {

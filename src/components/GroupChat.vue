@@ -425,10 +425,6 @@ function removeFile(item) {
   if (idx >= 0) files.value.splice(idx, 1);
 }
 
-async function refresh() {
-  await refreshRoom();
-}
-
 onMounted(() => {
   scrollListener = () => updateAtLatest();
   window.addEventListener('scroll', scrollListener, { passive: true });
