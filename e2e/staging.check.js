@@ -1,5 +1,23 @@
 import { test, expect } from "@playwright/test";
 
+// Cutover runs use a local preview and never send browser requests to a live
+// backend. Per-page synthetic fixtures take precedence over this context route.
+test.beforeEach(async ({ context, baseURL }) => {
+  if (!baseURL?.startsWith("http://127.0.0.1:")) return;
+  const loopback = new URL(baseURL).origin;
+  await context.route("**/*", (route) => {
+    const url = new URL(route.request().url());
+    if (url.origin === loopback) return route.continue();
+    if (url.origin === "https://accounts.google.com" && url.pathname === "/gsi/client") {
+      return route.fulfill({ contentType: "text/javascript", body: "" });
+    }
+    if (url.origin === "https://fonts.googleapis.com" && url.pathname === "/css2") {
+      return route.fulfill({ contentType: "text/css", body: "" });
+    }
+    return route.abort();
+  });
+});
+
 // 依頼タブへ移り、一覧を見られる状態にする。スマホ幅では一覧は
 // ☰ のドロワーなので開く。PC幅では左のサイドバーがそのまま見える。
 async function openRequests(page) {
@@ -1720,7 +1738,7 @@ test("ai staging delete-all: clears each kind from its own screen only", async (
 // on the translate screen with the hash gone. An owner session then
 // issues a fresh link from the bottom card, with inline confirmation.
 // All tokens below are dummy values and every /exec call is mocked.
-test("ai staging temporary access link: exchange, hash removal and issuing", async ({ page }) => {
+test("ai staging temporary access link: exchange, hash removal and issuing", async ({ page, baseURL }) => {
   const sent = [];
   await page.route(/script\.google\.com\/macros\//, async (route) => {
     const req = route.request();
@@ -1777,7 +1795,7 @@ test("ai staging temporary access link: exchange, hash removal and issuing", asy
   await page.getByRole("button", { name: "発行する" }).click();
   const input = page.locator(".share-link-input");
   await expect(input).toBeVisible();
-  await expect(input).toHaveValue("https://freddiefujiwara.com/ai/staging/#share=dummy-issued-token");
+  await expect(input).toHaveValue(new URL("/ai/staging/#share=dummy-issued-token", baseURL).href);
   await expect(page.locator(".share-link-status")).toContainText("有効なリンクがあります（");
   await expect(page.locator(".share-link-note")).toContainText("この URL を表示できるのは発行直後だけです");
   expect(sent.some((s) => s.action === "issueShareLink")).toBeTruthy();
