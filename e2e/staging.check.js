@@ -2250,3 +2250,67 @@ for (const [label, engine] of [["Muse", "muse-slack"], ["Duet", "duet"]]) {
 }
 
 // CI: run required checks for this PR.
+
+for (const width of [390, 1280]) {
+  test(`ai group chat lands and follows new replies without interrupting history at ${width}px`, async ({ page, baseURL }) => {
+    test.skip(!baseURL?.startsWith("http://127.0.0.1:"), "synthetic local preview only");
+    await page.setViewportSize({ width, height: 844 });
+    const at = '2026-12-19T08:00:00.000Z';
+    const group = { id: 'group-scroll', title: '長いグループ会話', updatedAt: at };
+    const messages = Array.from({ length: 30 }, (_, index) => ({
+      id: `msg-${index}`,
+      author: index % 2 ? 'muse' : 'user',
+      text: `グループの発言 ${index}`,
+      createdAt: new Date(Date.parse(at) + index * 1000).toISOString(),
+    }));
+    const reply = (suffix) => messages.push({
+      id: `new-${suffix}`, author: 'instinct', text: `新着の返信 ${suffix}`,
+      createdAt: new Date(Date.parse(at) + messages.length * 1000).toISOString(),
+    });
+    await page.clock.install({ time: new Date(at) });
+    await page.addInitScript(() => {
+      localStorage.setItem('ai:session:v1:staging', JSON.stringify({
+        token: 'group-scroll-fixture', role: 'owner', expiresAt: '2999-01-01T00:00:00.000Z',
+      }));
+    });
+    await page.route(/script\.google\.com\/macros\//, (route) => {
+      const request = route.request();
+      const action = request.method() === 'POST'
+        ? request.postDataJSON().action : new URL(request.url()).searchParams.get('action');
+      const succeed = (data) => route.fulfill({ json: { ok: true, ...data } });
+      if (action === 'list') return succeed({ requests: [{
+        id: group.id, engine: 'group', status: 'replied', round: 1,
+        title: group.title, created_at: at, last_activity_at: at,
+      }], capabilities: { groupChat: true } });
+      if (action === 'group_read') return succeed({ group, messages });
+      return route.abort();
+    });
+
+    const scroller = page.locator('.messages');
+    const latest = page.getByRole('button', { name: '最新へ' });
+    const expectAtBottom = async (text) => {
+      const bubble = scroller.locator('.bubble').last();
+      await expect(bubble).toContainText(text);
+      await expect(bubble).toBeInViewport({ ratio: 0.9 });
+      await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(2);
+      await expect(latest).toHaveCount(0);
+    };
+    await page.goto(`/ai/staging/${group.id}/group`);
+    await expectAtBottom('グループの発言 29');
+    reply('その1');
+    await page.clock.runFor(15000);
+    await expectAtBottom('新着の返信 その1');
+
+    await scroller.evaluate((el) => { el.scrollTop = 0; });
+    await expect(latest).toBeVisible();
+    reply('その2');
+    await page.clock.runFor(15000);
+    await expect(scroller.locator('.bubble').last()).toContainText('新着の返信 その2');
+    expect(await scroller.evaluate((el) => el.scrollTop)).toBe(0);
+    await expect(latest).toBeVisible();
+    await latest.click();
+    await expectAtBottom('新着の返信 その2');
+    await page.reload();
+    await expectAtBottom('新着の返信 その2');
+  });
+}
