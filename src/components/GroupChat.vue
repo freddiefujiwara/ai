@@ -26,6 +26,8 @@ const props = defineProps({
 });
 const emit = defineEmits(['unauthorized', 'update:enterSends']);
 
+const screen = ref(null);
+const atLatest = ref(true);
 const room = ref(null);
 const messages = ref([]);
 const cursor = ref(null);
@@ -73,7 +75,7 @@ const maySend = computed(() => !!room.value && !sending.value && !currentAttempt
 const WAITING_STATES = new Set(['pending', 'sent', 'receipt', 'reply']);
 const awaitingReply = computed(() => messageRows.value.some((m) =>
   (m.deliveries || []).some((d) => WAITING_STATES.has(d.state))));
-const waitingForReply = computed(() => awaitingReply.value && !sending.value && !reading.value);
+const waitingForReply = computed(() => awaitingReply.value && !sending.value);
 const threadStatusChip = computed(() => {
   if (!room.value || sending.value) return null;
   const outs = messageRows.value.filter((m) => m.author === 'user');
@@ -189,6 +191,10 @@ async function refreshRoom({ background = false, more = false } = {}) {
       incoming.push(...page.messages);
       next = page.nextCursor || null;
     }
+    // Measure before updating the DOM: a newly added bubble is not visible yet.
+    const openingRoom = !room.value;
+    const previousLatest = messageRows.value.at(-1)?.id;
+    const follow = !more && (openingRoom || latestVisible());
     room.value = page.group;
     const pendingId = currentAttempt.value?.clientMessageId;
     if (pendingId && incoming.some((m) => m.clientMessageId === pendingId && m.author === 'user')) {
@@ -198,10 +204,16 @@ async function refreshRoom({ background = false, more = false } = {}) {
     expandedHistory = more;
     cursor.value = next;
     if (error.value === 'グループを更新できませんでした。') error.value = '';
+    if (follow && (openingRoom || previousLatest !== messageRows.value.at(-1)?.id)) {
+      await scrollToLatest();
+    } else {
+      await nextTick();
+      if (!stale()) updateAtLatest();
+    }
   } catch (err) {
     if (stale()) return;
     showAuth(err);
-    if (!background || !error.value) error.value = 'グループを更新できませんでした。';
+    if (!background || !room.value) error.value = 'グループを更新できませんでした。';
   } finally {
     if (current(groupId, opening)) {
       if (more) readingMore.value = false;
@@ -220,6 +232,9 @@ watch(() => props.groupId, (groupId, previous) => {
   reading.value = false;
   readingMore.value = false;
   sending.value = false;
+  atLatest.value = true;
+  failedSend.value = false;
+  mentionPick.value = null;
   error.value = '';
   uploadError.value = '';
   const saved = roomDrafts.get(groupId);
@@ -405,29 +420,29 @@ watch(draft, () => {
     }
   } catch { /* optional */ }
 });
-const atLatest = ref(true);
-function pinToLatest() {
-  const el = document.querySelector('.thread-screen .messages');
+async function scrollToLatest() {
+  const opening = epoch;
+  await nextTick();
+  if (!alive || epoch !== opening) return;
+  const el = screen.value?.querySelector('.messages');
   if (el) el.scrollTop = el.scrollHeight;
+  updateAtLatest();
 }
-async function scrollToLatest() { await nextTick(); pinToLatest(); atLatest.value = true; }
-function updateAtLatest() {
-  const bubbles = document.querySelectorAll('.thread-screen .messages .bubble');
-  const last = bubbles[bubbles.length - 1];
-  if (!last) { atLatest.value = true; return; }
-  const composerEl = document.querySelector('.thread-screen .composer');
+function latestVisible() {
+  const bubbles = screen.value?.querySelectorAll('.messages .bubble');
+  const last = bubbles?.[bubbles.length - 1];
+  if (!last) return true;
+  const composerEl = screen.value.querySelector('.composer');
   const limit = composerEl ? composerEl.getBoundingClientRect().top : window.innerHeight;
-  atLatest.value = last.getBoundingClientRect().bottom <= limit + 24;
+  return last.getBoundingClientRect().bottom <= limit + 24;
 }
-let scrollListener = null;
+function updateAtLatest() { atLatest.value = latestVisible(); }
 function removeFile(item) {
   const idx = files.value.findIndex((f) => f.id === item.id);
   if (idx >= 0) files.value.splice(idx, 1);
 }
 
 onMounted(() => {
-  scrollListener = () => updateAtLatest();
-  window.addEventListener('scroll', scrollListener, { passive: true });
   pollTimer = setInterval(() => {
     // Long conversations are paged on demand. Never discard pages the user
     // explicitly opened simply because a background refresh reached its cap.
@@ -440,12 +455,11 @@ onMounted(() => {
 onBeforeUnmount(() => {
   alive = false;
   clearInterval(pollTimer);
-  if (scrollListener) window.removeEventListener('scroll', scrollListener);
 });
 </script>
 
 <template>
-  <div class="thread-screen" aria-label="グループチャット">
+  <div ref="screen" class="thread-screen" aria-label="グループチャット">
     <ThreadHead
       :title="room ? room.title : 'グループ'"
       chip-label="グループ"
@@ -462,7 +476,7 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <template v-if="room">
-      <MessageList :messages="displayRows" :waiting="waitingForReply" @quote="quoteReply" />
+      <MessageList :messages="displayRows" :waiting="waitingForReply" @scroll.passive="updateAtLatest" @quote="quoteReply" />
       <button v-if="cursor" class="ghost-btn" type="button" :disabled="readingMore || reading" @click="refreshRoom({ more: true })">次の発言を表示</button>
       <div v-if="failedSend" class="send-failed" role="alert">
         <p class="send-failed-text"><strong>送信できませんでした。</strong> 入力欄には文を残してあります。</p>
