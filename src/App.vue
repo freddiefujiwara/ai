@@ -3591,7 +3591,7 @@ onBeforeUnmount(() => {
       </aside>
       <div v-if="view === 'thread'" class="req-pane">
     <template v-if="currentId && currentEngine === 'group'">
-      <GroupChat v-if="groupAvailable" :session-token="session.token" :group-id="currentId" :is-wide="isWide" :enter-sends="enterSends" @unauthorized="handleAuthFailure" @update:enter-sends="setEnterSends" />
+      <GroupChat v-if="groupAvailable" :session-token="session.token" :group-id="currentId" :is-wide="isWide" :enter-sends="enterSends" :can-send="canSendChat" @unauthorized="handleAuthFailure" @update:enter-sends="setEnterSends" />
       <p v-else class="meta" role="status">{{ sessionCheck === 'checking' ? '接続を確認しています…' : 'この環境ではグループを利用できません。' }}</p>
     </template>
     <div v-else class="thread-screen" :class="{ 'new-request-screen': !currentId }">

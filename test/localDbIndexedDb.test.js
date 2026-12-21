@@ -12,6 +12,7 @@ import {
   getLocalMeta, setLocalMeta,
   OUTBOX_KEY, loadOutbox, saveOutbox,
   LOCAL_THREADS_MAX, loadLocalThread, saveLocalThread, deleteLocalThread, clearLocalThreads,
+  loadLocalGroup, saveLocalGroup,
   LIST_KEY, loadLocalList, saveLocalList, clearLocalList,
   newTempId,
   loadPendingDeletes, savePendingDeletes,
@@ -286,5 +287,29 @@ describe('一覧の永続化', () => {
     expect(await loadPendingDeletes()).toEqual(['c1', 'c2']);
     await savePendingDeletes([]);
     expect(await loadPendingDeletes()).toEqual([]);
+  });
+});
+
+
+describe('group snapshots', () => {
+  const room = { id: 'group-1', title: 'テスト会話' };
+  const groupRows = [{ id: 'reply', text: '結果', author: 'muse', createdAt: '2026-12-21T00:00:00Z' }];
+  const scope = 'fixture-session-scope';
+
+  it('keeps group rows separate from direct threads and other sign-ins', async () => {
+    await saveLocalThread(room.id, { messages: MSGS });
+    await saveLocalGroup(room.id, scope, room, groupRows);
+    expect(await loadLocalGroup(room.id, scope)).toEqual({ group: room, messages: groupRows });
+    expect(await loadLocalGroup(room.id, 'other-session')).toBeNull();
+    expect((await loadLocalThread(room.id)).messages.map((m) => m.text)).toEqual(['質問', '回答']);
+  });
+
+  it('removes group snapshots on deletion and on clearing persisted threads', async () => {
+    await saveLocalGroup(room.id, scope, room, groupRows);
+    await deleteLocalThread(room.id);
+    expect(await loadLocalGroup(room.id, scope)).toBeNull();
+    await saveLocalGroup(room.id, scope, room, groupRows);
+    await clearLocalThreads();
+    expect(await loadLocalGroup(room.id, scope)).toBeNull();
   });
 });
