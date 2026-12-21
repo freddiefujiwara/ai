@@ -14,6 +14,7 @@ import { withDateSeparators } from '../lib/dateSep.js';
 import { buildMeter } from '../lib/meter.js';
 import { waitStatus } from '../lib/waitStatus.js';
 import { quotedDraft } from '../lib/quote.js';
+import { deleteLocalThread, groupCacheScope, loadLocalGroup, saveLocalGroup } from '../lib/localDb.js';
 import ThreadHead from './ThreadHead.vue';
 import MessageList from './MessageList.vue';
 import Composer from './Composer.vue';
@@ -23,6 +24,7 @@ const props = defineProps({
   groupId: { type: String, default: null },
   isWide: { type: Boolean, default: false },
   enterSends: { type: Boolean, default: true },
+  canSend: { type: Boolean, default: true },
 });
 const emit = defineEmits(['unauthorized', 'update:enterSends']);
 
@@ -32,6 +34,8 @@ const room = ref(null);
 const messages = ref([]);
 const cursor = ref(null);
 let expandedHistory = false;
+let cacheScope = null;
+const hydrating = ref(false);
 const reading = ref(false);
 const readingMore = ref(false);
 const sending = ref(false);
@@ -68,7 +72,7 @@ const composerAttachments = computed(() => files.value.map((f) => ({
 })));
 const filesBusy = computed(() => files.value.some((f) => f.uploading));
 const filesFailed = computed(() => files.value.some((f) => f.error));
-const maySend = computed(() => !!room.value && !sending.value && !currentAttempt.value
+const maySend = computed(() => props.canSend && !!room.value && !sending.value && !currentAttempt.value
   && !filesBusy.value && !filesFailed.value && (draft.value.trim().length > 0 || files.value.some((f) => f.fileId))
   && draft.value.length <= MAX_TEXT);
 
@@ -200,6 +204,7 @@ async function refreshRoom({ background = false, more = false } = {}) {
     const openingRoom = !room.value;
     const previousLatest = messageRows.value.at(-1)?.id;
     const follow = !more && (openingRoom || latestVisible());
+    const snapshotChanged = openingRoom || JSON.stringify([room.value, messages.value]) !== JSON.stringify([page.group, incoming]);
     room.value = page.group;
     const pendingId = currentAttempt.value?.clientMessageId;
     if (pendingId && incoming.some((m) => m.clientMessageId === pendingId && m.author === 'user')) {
@@ -208,6 +213,9 @@ async function refreshRoom({ background = false, more = false } = {}) {
     messages.value = more ? [...messages.value, ...incoming] : incoming;
     expandedHistory = more;
     cursor.value = next;
+    // A saved cursor can expire. Cache only complete initial sweeps, never an
+    // incomplete slice or rows loaded using an older cursor.
+    if (!more && !next && cacheScope && snapshotChanged) void saveLocalGroup(groupId, cacheScope, room.value, messages.value).catch(() => {});
     if (error.value === 'グループを更新できませんでした。') error.value = '';
     if (follow && (openingRoom || previousLatest !== messageRows.value.at(-1)?.id)) {
       await scrollToLatest();
@@ -218,6 +226,12 @@ async function refreshRoom({ background = false, more = false } = {}) {
   } catch (err) {
     if (stale()) return;
     showAuth(err);
+    if (err?.message === 'group not found') {
+      room.value = null;
+      messages.value = [];
+      cursor.value = null;
+      void deleteLocalThread(groupId).catch(() => {});
+    }
     if (!background || !room.value) error.value = 'グループを更新できませんでした。';
   } finally {
     if (current(groupId, opening)) {
@@ -227,13 +241,15 @@ async function refreshRoom({ background = false, more = false } = {}) {
   }
 }
 
-watch(() => props.groupId, (groupId, previous) => {
+watch(() => props.groupId, async (groupId, previous) => {
   if (previous) roomDrafts.set(previous, { draft: draft.value, files: files.value });
-  epoch += 1;
+  const opening = ++epoch;
+  cacheScope = null;
   room.value = null;
   messages.value = [];
   expandedHistory = false;
   cursor.value = null;
+  hydrating.value = false;
   reading.value = false;
   readingMore.value = false;
   sending.value = false;
@@ -250,13 +266,31 @@ watch(() => props.groupId, (groupId, previous) => {
   const unknown = readUnknown();
   const pending = groupId && Object.hasOwn(unknown, groupId) ? unknown[groupId] : null;
   currentAttempt.value = sendAttempts.get(groupId) || (pending ? { clientMessageId: pending } : null);
-  if (groupId) void refreshRoom();
+  if (!groupId) return;
+  let scope, cached;
+  if (globalThis.indexedDB && globalThis.crypto?.subtle) {
+    hydrating.value = true;
+    try {
+      scope = await groupCacheScope(props.sessionToken);
+      cached = await loadLocalGroup(groupId, scope);
+    } catch { /* IndexedDB unavailable: use the network. */ }
+    if (!current(groupId, opening)) return;
+    hydrating.value = false;
+    cacheScope = scope;
+  }
+  if (cached) {
+    room.value = cached.group;
+    messages.value = cached.messages;
+    await scrollToLatest();
+    if (!current(groupId, opening)) return;
+  }
+  void refreshRoom({ background: !!cached });
 }, { immediate: true });
 
 async function submit({ check = false } = {}) {
   const groupId = props.groupId;
   const opening = epoch;
-  if (!groupId || !room.value || sending.value) return;
+  if (!groupId || !room.value || sending.value || !props.canSend) return;
   if (!check && !maySend.value) return;
   const attempt = check ? sendAttempts.get(groupId) : {
     clientMessageId: freshId(),
@@ -366,7 +400,7 @@ function onDrop(e) {
 async function acceptFiles(selection) {
   const groupId = props.groupId;
   const opening = epoch;
-  if (!groupId || !room.value || currentAttempt.value || filesBusy.value) return;
+  if (!groupId || !room.value || currentAttempt.value || filesBusy.value || !props.canSend) return;
   uploadError.value = '';
   for (const file of selection) {
     if (!current(groupId, opening)) return;
@@ -451,7 +485,7 @@ onMounted(() => {
   pollTimer = setInterval(() => {
     // Long conversations are paged on demand. Never discard pages the user
     // explicitly opened simply because a background refresh reached its cap.
-    if (document.visibilityState !== 'hidden' && !sending.value && !cursor.value && !expandedHistory) {
+    if (!hydrating.value && document.visibilityState !== 'hidden' && !sending.value && !cursor.value && !expandedHistory) {
       void refreshRoom({ background: true });
     }
   }, POLL_MS);
@@ -489,7 +523,7 @@ onBeforeUnmount(() => {
       </div>
       <div v-if="currentAttempt && !sending" class="send-failed" role="alert">
         <p class="send-failed-text"><strong>送信結果が未確認です。</strong>別の依頼としての再送は行いません。</p>
-        <button class="primary-btn send-retry" type="button" :disabled="reading" @click="submit({ check: true })">送信状況を確認</button>
+        <button class="primary-btn send-retry" type="button" :disabled="reading || !canSend" @click="submit({ check: true })">送信状況を確認</button>
       </div>
       <Composer
         ref="composerComp"
@@ -501,7 +535,7 @@ onBeforeUnmount(() => {
         :textarea-disabled="sending || !!currentAttempt"
         :sending="sending"
         :submit-disabled="!maySend"
-        :attach-disabled="filesBusy || !!currentAttempt"
+        :attach-disabled="!canSend || filesBusy || !!currentAttempt"
         :attachments="composerAttachments"
         :attach-error="uploadError"
         :draft-limit="MAX_TEXT"

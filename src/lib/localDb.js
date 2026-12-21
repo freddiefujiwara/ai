@@ -283,7 +283,10 @@ export async function loadLocalThread(id, env) {
 // 1件保存し、はみ出た古い分を同じトランザクションで捨てる。
 export async function saveLocalThread(id, entry, env) {
   const record = saneThreadRecord({ ...(entry || {}), id, savedAt: Date.now() });
-  if (!record) return;
+  if (record) await putLocalThreadRecord(record, env);
+}
+
+async function putLocalThreadRecord(record, env) {
   const db = await openLocalDb(env);
   const tx = db.transaction('threads', 'readwrite');
   const store = tx.objectStore('threads');
@@ -297,8 +300,39 @@ export async function deleteLocalThread(id, env) {
   if (typeof id !== 'string' || !id) return;
   const db = await openLocalDb(env);
   const tx = db.transaction('threads', 'readwrite');
-  tx.objectStore('threads').delete(id);
+  const store = tx.objectStore('threads');
+  store.delete(id);
+  store.delete(groupRecordId(id));
   await txDone(tx);
+}
+
+// Group rows have different IDs/fields than direct messages. Keep the same
+// bounded store and logout/delete cleanup, without merging the two formats.
+const groupRecordId = (id) => `group:${id}`;
+
+export async function groupCacheScope(token) {
+  if (!token || !globalThis.crypto?.subtle) return null;
+  const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(token));
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function loadLocalGroup(id, scope, env) {
+  if (!id || !scope) return null;
+  const db = await openLocalDb(env);
+  const record = await requestToPromise(
+    db.transaction('threads', 'readonly').objectStore('threads').get(groupRecordId(id))
+  );
+  if (record?.scope !== scope || record.group?.id !== id || !Array.isArray(record.groupMessages)) return null;
+  return { group: record.group, messages: record.groupMessages };
+}
+
+export async function saveLocalGroup(id, scope, group, groupMessages, env) {
+  if (!id || !scope || group?.id !== id || !Array.isArray(groupMessages)) return;
+  // Strip Vue proxies before IndexedDB structured-clones the server snapshot.
+  const record = JSON.parse(JSON.stringify({
+    id: groupRecordId(id), scope, group, groupMessages, savedAt: Date.now(),
+  }));
+  await putLocalThreadRecord(record, env);
 }
 
 // セッション破棄時に端末の会話内容をまとめて消す (別の利用者が

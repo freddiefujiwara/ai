@@ -2314,3 +2314,61 @@ for (const width of [390, 1280]) {
     await expectAtBottom('新着の返信 その2');
   });
 }
+
+test('group chat reopens from IndexedDB while revalidating the same session', async ({ page, baseURL }) => {
+  test.skip(!baseURL?.startsWith('http://127.0.0.1:'), 'synthetic local preview only');
+  const group = { id: 'group-warm', title: '保存済みグループ' };
+  const session = (token) => ({ token, role: 'owner', expiresAt: '2999-01-01T00:00:00Z' });
+  await page.addInitScript((initial) => {
+    if (!localStorage.getItem('ai:session:v1:staging')) {
+      localStorage.setItem('ai:session:v1:staging', JSON.stringify(initial));
+    }
+  }, session('group-cache-test-session'));
+  let held = null;
+  let release;
+  await page.route(/script\.google\.com\/macros\//, async (route) => {
+    const req = route.request();
+    const action = req.method() === 'POST' ? req.postDataJSON().action : new URL(req.url()).searchParams.get('action');
+    const succeed = (data) => route.fulfill({ json: { ok: true, ...data } });
+    if (action === 'list') return succeed({
+      capabilities: { groupChat: true }, requests: [{ ...group, engine: 'group', status: 'replied', round: 1 }],
+    });
+    if (action === 'group_read') {
+      const text = held ? await held : '前回の返信がキャッシュに残る';
+      return succeed({ group, messages: [{ id: text, text, author: 'muse', createdAt: '2026-12-21T00:00:00Z' }] });
+    }
+    return route.abort();
+  });
+  await page.goto(`/ai/staging/${group.id}/group`);
+  await expect(page.locator('.messages')).toContainText('前回の返信がキャッシュに残る');
+  await expect.poll(() => page.evaluate(async (id) => {
+    const db = await new Promise((resolve, reject) => {
+      const req = indexedDB.open('ai:db:v1:staging');
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+    try {
+      return await new Promise((resolve, reject) => {
+        const req = db.transaction('threads').objectStore('threads').get(`group:${id}`);
+        req.onsuccess = () => resolve(!!req.result);
+        req.onerror = () => reject(req.error);
+      });
+    } finally { db.close(); }
+  }, group.id)).toBe(true);
+
+  held = new Promise((resolve) => { release = resolve; });
+  await page.reload();
+  await expect(page.locator('.messages')).toContainText('前回の返信がキャッシュに残る');
+  await expect(page.locator('.thread-loading')).toHaveCount(0);
+  release('取り直した返信');
+  await expect(page.locator('.messages')).toContainText('取り直した返信');
+
+  // Another signed-in session must not see the first session's saved body.
+  await page.evaluate((different) => localStorage.setItem('ai:session:v1:staging', JSON.stringify(different)), session('other-session'));
+  held = new Promise((resolve) => { release = resolve; });
+  await page.reload();
+  await expect(page.locator('.thread-loading')).toBeVisible();
+  await expect(page.locator('.messages')).toHaveCount(0);
+  release('別セッションの返信');
+  await expect(page.locator('.messages')).toContainText('別セッションの返信');
+});
