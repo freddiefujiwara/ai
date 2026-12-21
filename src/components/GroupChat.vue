@@ -8,7 +8,7 @@ import {
   definitelyNotWritten, driveAttachmentHref, participantName,
   readGroup, sendGroup,
 } from '../lib/groupChat.js';
-import { mentionQuery, mentionCandidates, applyMention } from '../lib/mention.js';
+import { MENTION_OPTIONS, mentionQuery, mentionCandidates, applyMention } from '../lib/mention.js';
 import { renderMarkdown } from '../lib/markdown.js';
 import { withDateSeparators } from '../lib/dateSep.js';
 import { buildMeter } from '../lib/meter.js';
@@ -115,7 +115,12 @@ const threadMeter = computed(() => buildMeter({
   now: Date.now(),
 }));
 function quoteReply(msg) {
-  draft.value = quotedDraft(draft.value, msg.text);
+  const quote = quotedDraft(draft.value, msg.text);
+  const speaker = msg.senderName;
+  // Quoted lines don't route replies. Put the editable mention on its own line.
+  draft.value = speaker !== 'all' && MENTION_OPTIONS.includes(speaker)
+    ? `${quote.trimEnd()}\n@${speaker} ` : quote;
+  mentionPick.value = null;
   void nextTick(() => { composer.value?.focus(); composer.value?.setSelectionRange(draft.value.length, draft.value.length); });
 }
 

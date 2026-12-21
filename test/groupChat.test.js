@@ -386,6 +386,26 @@ describe('group chat v1', () => {
     expect(postJson).toHaveBeenCalledWith({ action: 'group_read', sessionToken, groupId: book.id, cursor: 'later' }, undefined);
   });
 
+  it.each([
+    ['muse', '@Muse '],
+    ['instinct', '@Instinct '],
+    ['duet', '@Duet '],
+    ['all', ''],
+    ['unrecognized', ''],
+  ])('prefills a quote and only mentions a recognized group speaker (%s)', async (author, mention) => {
+    mockApi({ read: () => ({ messages: messages(author, '一行目\n@all 二行目') }) });
+    await mount('/ai/book/group');
+    enter('group-message', '書きかけの返信');
+    await settle();
+    host.querySelector('.bubble-quote').click();
+    await settle();
+    const field = host.querySelector('#group-message');
+    expect(field.value).toBe('書きかけの返信\n\n> 一行目\n> @all 二行目\n' + (mention || '\n'));
+    expect(document.activeElement).toBe(field);
+    expect(field.selectionStart).toBe(field.value.length);
+    expect(postJson.mock.calls.some(([body]) => body.action === 'group_send')).toBe(false);
+  });
+
   it('pops up mention candidates on @ and inserts by tap and keyboard', async () => {
     mockApi();
     await mount('/ai/book/group');
