@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createHash, webcrypto } from 'node:crypto';
 import { createApp } from 'vue';
 import { buildRouteUrl, parseRoutePath } from '../src/lib/route.js';
 
@@ -91,6 +92,7 @@ afterEach(() => {
   vi.useRealTimers();
   delete window.matchMedia;
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   vi.resetAllMocks();
 });
 
@@ -300,32 +302,48 @@ describe('group chat v1', () => {
     expect(host.querySelectorAll('.bubble')).toHaveLength(1);
   });
 
-  it('persists the same create ID across a lost acknowledgment and a refresh', async () => {
+  it.each(['group_create', 'group_send'])('reuses the room and first message after losing %s acknowledgement', async (lostAction) => {
+    vi.stubGlobal('crypto', {
+      getRandomValues: webcrypto.getRandomValues.bind(webcrypto),
+      subtle: { digest: async (_algorithm, bytes) => createHash('sha256').update(bytes).digest() },
+    });
     const rooms = [];
     const ids = [];
+    const sends = [];
+    const text = '同じ作成\n最初の発言';
     mockApi({ rooms, create: (body) => {
       ids.push(body.clientGroupId);
-      if (ids.length === 1) throw new TypeError('lost result');
       const group = { id: body.clientGroupId, title: body.title, updatedAt: now };
-      rooms.push(group);
+      if (!rooms.length) rooms.push(group);
+      if (lostAction === 'group_create' && ids.length === 1) throw new TypeError('lost result');
       return group;
-    }, send: (body) => messages('user', body.text, { clientMessageId: body.clientMessageId })[0] });
+    }, send: (body) => {
+      sends.push([body.groupId, body.clientMessageId]);
+      if (lostAction === 'group_send' && sends.length === 1) throw new TypeError('lost result');
+      return messages('user', body.text, { clientMessageId: body.clientMessageId })[0];
+    } });
     await mount('/ai/new/group');
-    const write = async () => {
+    const write = async (value) => {
       const composer = host.querySelector('.composer textarea');
-      composer.value = '同じ作成';
+      composer.value = value;
       composer.dispatchEvent(new Event('input', { bubbles: true }));
       await settle();
       submit('.composer');
       await settle();
     };
-    await write();
-    expect(host.textContent).toContain('グループを作成できませんでした');
+    await write(text);
+    expect(host.textContent).toContain('最初の発言を確認できませんでした');
     vm.unmount();
     vm = null;
     await mount('/ai/new/group');
-    await write();
-    expect(ids).toEqual([ids[0], ids[0]]);
+    const callsBeforeEditedRetry = postJson.mock.calls.length;
+    await write(text + '（修正）');
+    expect(host.textContent).toContain('前の送信結果が未確認です');
+    expect(postJson.mock.calls).toHaveLength(callsBeforeEditedRetry);
+    await write(text);
+    expect(ids).toEqual(lostAction === 'group_create' ? [ids[0], ids[0]] : [ids[0]]);
+    expect(sends).toEqual(lostAction === 'group_send' ? [sends[0], sends[0]] : [sends[0]]);
+    expect(sends[0]).toEqual([ids[0], ids[0]]);
     expect(host.querySelector('.thread-title')?.textContent).toBe('同じ作成');
   });
 

@@ -2734,41 +2734,45 @@ function noteSentInList(id, engine, text, round, status) {
   void refreshListInBackground();
 }
 
-// 新しい依頼で「グループ」を選んだとき: 最初の発言の1行目を
-// グループ名にして作成し、そのまま最初の発言として送る。
-// 作成の応答が失われても同じ作成IDで確認できるよう、試行を
-// sessionStorage に残す (旧グループ画面と同じ流儀)。
-const GROUP_CREATE_KEY = 'ai:group-create-check:v1';
+// 新しい依頼のグループ作成と初回発言を一つの試行として保存する。
+// 応答を失っても、同じ部屋と同じ発言IDでだけ結果を確認する。
+const GROUP_CREATE_KEY = `ai:group-create-check:v2:${BASE_URL}`;
 function freshGroupId() {
   const bytes = crypto.getRandomValues(new Uint8Array(16));
   return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
 }
-function loadGroupCreateAttempt() {
-  try {
-    const a = JSON.parse(sessionStorage.getItem(GROUP_CREATE_KEY) || 'null');
-    return a && /^[a-f0-9]{32}$/.test(a.id) && typeof a.title === 'string' ? a : null;
-  } catch { return null; }
-}
-function keepGroupCreateAttempt(attempt) {
-  try {
-    if (attempt) sessionStorage.setItem(GROUP_CREATE_KEY, JSON.stringify(attempt));
-    else sessionStorage.removeItem(GROUP_CREATE_KEY);
-  } catch { /* optional reconciliation on reload */ }
+
+async function firstGroupPostFingerprint(text, attachments) {
+  const bytes = new TextEncoder().encode(JSON.stringify([text, attachments.map((a) => a.fileId)]));
+  const hash = await crypto.subtle.digest('SHA-256', bytes);
+  return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('');
 }
 
 async function sendNewGroup(text, outAtts, candidate) {
   const title = text.split('\n')[0].trim().slice(0, 100) || 'グループ';
-  const prev = loadGroupCreateAttempt();
-  const attempt = prev && prev.title === title ? prev : { id: freshGroupId(), title };
-  keepGroupCreateAttempt(attempt);
-  const { group } = await createGroup(candidate.token, attempt.title, attempt.id);
-  if (!group?.id) throw new Error('invalid_group');
-  keepGroupCreateAttempt(null);
-  await sendGroup(candidate.token, group.id, {
-    clientMessageId: freshGroupId(),
-    text,
-    attachments: outAtts.map((a) => ({ fileId: a.fileId })),
+  const attachments = outAtts.map((a) => ({ fileId: a.fileId }));
+  const fingerprint = await firstGroupPostFingerprint(text, attachments);
+  if (session.value !== candidate) throw new Error('group_session_changed');
+  const prev = JSON.parse(sessionStorage.getItem(GROUP_CREATE_KEY) || 'null');
+  if (prev && prev.fingerprint !== fingerprint) throw new Error('group_first_post_changed');
+  const attempt = prev || { id: freshGroupId(), fingerprint };
+  // The first message uses the same stable ID in its own per-room namespace.
+  // Never write remotely unless the retry record could be saved first.
+  sessionStorage.setItem(GROUP_CREATE_KEY, JSON.stringify(attempt));
+  let { group } = attempt;
+  if (!group) {
+    ({ group } = await createGroup(candidate.token, title, attempt.id));
+    if (group?.id !== attempt.id) throw new Error('invalid_group');
+    sessionStorage.setItem(GROUP_CREATE_KEY, JSON.stringify({ ...attempt, group }));
+  }
+  if (session.value !== candidate) throw new Error('group_session_changed');
+  const { message } = await sendGroup(candidate.token, group.id, {
+    clientMessageId: attempt.id, text, attachments,
   });
+  if (!message?.id || message.clientMessageId !== attempt.id || message.author !== 'user') {
+    throw new Error('invalid_group_send');
+  }
+  sessionStorage.removeItem(GROUP_CREATE_KEY);
   return group;
 }
 
@@ -2817,7 +2821,9 @@ async function send() {
       void refreshListInBackground();
     } catch (e) {
       if (!handleAuthFailure(e, candidate) && session.value === candidate) {
-        threadError.value = 'グループを作成できませんでした。入力した文は残ります。もう一度お試しください。';
+        threadError.value = e.message === 'group_first_post_changed'
+          ? '前の送信結果が未確認です。新しい依頼を送る前に、元の文と添付で送信結果を確認してください。'
+          : 'グループの最初の発言を確認できませんでした。同じ文と添付で送信すると、同じ依頼の結果を確認できます。';
       }
     } finally {
       sending.value = false;
