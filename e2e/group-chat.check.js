@@ -95,3 +95,72 @@ test("group chat: Drive attachment, mention routing, and confirmed replies survi
 });
 
 // CI: run required checks for this PR.
+
+for (const lostAction of ["group_create", "group_send"]) {
+  test(`new group reuses its first submission after a lost ${lostAction} response`, async ({ page }) => {
+    const title = "再試行テスト";
+    const text = title + "\nテスト用の初回発言";
+    const at = "2026-12-19T08:00:00.000Z";
+    const creates = [];
+    const sends = [];
+    const rooms = new Map();
+    const messages = new Map();
+    let lost = false;
+    await page.route(/^https:\/\/(?:accounts\.google\.com|fonts\.googleapis\.com|fonts\.gstatic\.com)\//, (route) => route.abort());
+    await page.addInitScript(() => {
+      localStorage.setItem("ai:session:v1:staging", JSON.stringify({ token: "group-first-post-fixture", role: "owner", expiresAt: "2999-01-01T00:00:00.000Z" }));
+    });
+    await page.route(/script\.google\.com\/macros\//, async (route) => {
+      const request = route.request();
+      const body = request.method() === "POST" ? request.postDataJSON() : null;
+      const action = body?.action ?? new URL(request.url()).searchParams.get("action");
+      const ok = (fields = {}) => route.fulfill({ json: { ok: true, ...fields } });
+      const acknowledge = (fields) => {
+        if (action === lostAction && !lost) { lost = true; return route.abort("failed"); }
+        return ok(fields);
+      };
+      switch (action) {
+        case "list": return ok({ requests: [], capabilities: { groupChat: true } });
+        case "group_create": {
+          creates.push(body.clientGroupId);
+          const group = { id: body.clientGroupId, title: body.title, updatedAt: at };
+          rooms.set(group.id, group);
+          return acknowledge({ group });
+        }
+        case "group_send": {
+          sends.push([body.groupId, body.clientMessageId]);
+          const key = body.groupId + ":" + body.clientMessageId;
+          const message = { id: key, clientMessageId: body.clientMessageId, author: "user", text: body.text, createdAt: at };
+          messages.set(key, message);
+          return acknowledge({ message });
+        }
+        case "group_read": return ok({ group: rooms.get(body.groupId), messages: [...messages.values()] });
+        default: return route.fulfill({ json: { ok: false, error: "unexpected fixture request" } });
+      }
+    });
+    await page.goto("/ai/staging/");
+    await page.getByRole("tab", { name: "依頼", exact: true }).click();
+    await page.getByRole("button", { name: /グループ/ }).click();
+    const draft = page.locator(".composer textarea");
+    const submit = page.locator(".composer button[type=submit]");
+    await draft.fill(text);
+    await submit.click();
+    await expect(page.getByText(/最初の発言を確認できませんでした/)).toBeVisible();
+    await page.reload();
+    await draft.fill(text + "（変更）");
+    await submit.click();
+    await expect(page.getByText(/前の送信結果が未確認です/)).toBeVisible();
+    expect(creates).toHaveLength(1);
+    expect(sends).toHaveLength(lostAction === "group_send" ? 1 : 0);
+    await draft.fill(text);
+    await submit.click();
+    await expect(page.locator(".thread-title")).toHaveText(title);
+    await expect(page.locator(".messages .bubble")).toHaveCount(1);
+    expect(creates).toHaveLength(lostAction === "group_create" ? 2 : 1);
+    expect(sends).toHaveLength(lostAction === "group_send" ? 2 : 1);
+    expect(new Set(creates).size).toBe(1);
+    expect(new Set(sends.map((pair) => JSON.stringify(pair))).size).toBe(1);
+    expect(rooms.size).toBe(1);
+    expect(messages.size).toBe(1);
+  });
+}
