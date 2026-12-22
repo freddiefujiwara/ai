@@ -75,6 +75,10 @@ async function mount(path, capability = true) {
 }
 
 beforeEach(() => {
+  vi.stubGlobal('crypto', {
+    getRandomValues: webcrypto.getRandomValues.bind(webcrypto),
+    subtle: { digest: async (_algorithm, bytes) => createHash('sha256').update(bytes).digest() },
+  });
   vi.useFakeTimers();
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
   window.scrollTo = vi.fn();
@@ -303,10 +307,6 @@ describe('group chat v1', () => {
   });
 
   it.each(['group_create', 'group_send'])('reuses the room and first message after losing %s acknowledgement', async (lostAction) => {
-    vi.stubGlobal('crypto', {
-      getRandomValues: webcrypto.getRandomValues.bind(webcrypto),
-      subtle: { digest: async (_algorithm, bytes) => createHash('sha256').update(bytes).digest() },
-    });
     const rooms = [];
     const ids = [];
     const sends = [];
