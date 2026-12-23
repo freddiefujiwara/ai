@@ -2,6 +2,7 @@
 // ビルド時に CI がシークレット API の値で "<API>" を置換する(他のアプリと同じ方式)。
 const RAW = '<API>';
 
+/* v8 ignore next -- CI replaces <API> with the real URL at build time */
 export const API_URL = RAW.startsWith('http') ? RAW : '';
 
 // Google Sign-In 用の OAuth 2.0 Web クライアントID。

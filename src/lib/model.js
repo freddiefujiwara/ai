@@ -23,6 +23,7 @@ export const GROQ_MODEL_KEYS = [
 
 export function groqModelToKey(value) {
   const hit = GROQ_MODEL_KEYS.find((k) => k.value === normalizeGroqModel(value));
+  /* v8 ignore next -- normalizeGroqModel always returns a known model */
   return hit ? hit.key : '120b';
 }
 
