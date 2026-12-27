@@ -290,11 +290,52 @@ describe('translate panel', () => {
     await flush();
     expect(output.textContent).toContain('確認します。');
 
-    // The real answer replaces it on the slower replied interval.
+    // The real answer replaces it on the slower replied interval
+    // (60s, raised from 15s to cut UrlFetch consumption).
     await vi.advanceTimersByTimeAsync(15000);
+    await flush();
+    expect(output.textContent).toContain('確認します。');
+    await vi.advanceTimersByTimeAsync(45000);
     await flush();
     expect(output.textContent).toContain('The real translation.');
     expect(output.textContent).not.toContain('確認します。');
+  });
+
+  it('does not poll while the tab is hidden and polls immediately on return', async () => {
+    const original = '非表示タブの確認です';
+    const sent = buildTranslateRequest(original, { target: 'en' });
+    ask.mockImplementation(async () => ({ ok: true, id: 't7-hidden', status: 'pending', engine: 'Muse' }));
+    let calls = 0;
+    result.mockImplementation(async () => {
+      calls += 1;
+      return {
+        ok: true, id: 't7-hidden', status: calls === 1 ? 'pending' : 'replied', round: 1, title: '',
+        messages: [
+          { round: 1, direction: 'out', text: sent, at: '2026-12-27T10:00:00.000Z' },
+          ...(calls === 1 ? [] : [{ round: 1, direction: 'in', text: 'Visible again.', at: '2026-12-27T10:01:00.000Z' }]),
+        ],
+      };
+    });
+    await mountAndOpenPanel();
+    setInput(original);
+    await flush();
+    el.querySelector('.translate-actions .primary-btn').click();
+    await flush();
+    expect(calls).toBe(1);
+
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(30_000);
+    await flush();
+    expect(calls).toBe(1);
+    expect(el.querySelector('.translate-output').textContent).toContain('翻訳中');
+
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await flush();
+    expect(calls).toBe(2);
+    expect(el.querySelector('.translate-output').textContent).toContain('Visible again.');
+    delete document.visibilityState;
   });
 
   it('keeps polling when result fetching fails temporarily, instead of erroring at once', async () => {

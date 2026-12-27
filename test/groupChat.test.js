@@ -222,11 +222,11 @@ describe('group chat v1', () => {
     expect(host.querySelector('.thread-status')?.textContent).toContain('返信待ち');
     expect(host.querySelector('.bubble a')?.rel).toBe('noopener noreferrer');
     expect(host.querySelector('.bubble a')?.href).toBe('https://lh3.googleusercontent.com/d/drive-123');
-    await vi.advanceTimersByTimeAsync(15000);
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(host.querySelector('.pending-note')).toBeTruthy();
-    await vi.advanceTimersByTimeAsync(15000);
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(host.querySelector('.pending-note')).toBeTruthy();
-    await vi.advanceTimersByTimeAsync(15000);
+    await vi.advanceTimersByTimeAsync(60_000);
     expect(host.querySelector('.pending-note')).toBeNull();
     expect(host.querySelector('.thread-status')?.textContent).toContain('返信あり');
     expect(host.textContent).toContain('回答本文');
@@ -446,5 +446,42 @@ describe('group chat v1', () => {
     field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
     await settle();
     expect(field.value).toBe('@all @Instinct ');
+  });
+
+  it('polls the group every 60s, stops while the tab is hidden, and refreshes on return', async () => {
+    mockApi();
+    await mount('/ai/book/group');
+    const reads = () => postJson.mock.calls.filter(([body]) => body.action === 'group_read').length;
+    const initial = reads();
+    expect(initial).toBeGreaterThan(0);
+    // 旧15秒間隔では取得しない。60秒で初めて定期取得する。
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(reads()).toBe(initial);
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(reads()).toBe(initial + 1);
+
+    // 非表示の間はタイマーを止め、取得しない。
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(reads()).toBe(initial + 1);
+
+    // 前面に戻ったらその場で取り直し、60秒間隔を再開する。
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await settle();
+    expect(reads()).toBe(initial + 2);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(reads()).toBe(initial + 3);
+
+    // 非表示で止めたまま破棄しても、リスナーは残らない。
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    vm.unmount();
+    vm = null;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(reads()).toBe(initial + 3);
+    delete document.visibilityState;
   });
 });

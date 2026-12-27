@@ -598,12 +598,14 @@ let pollTimer = null;
 const readReported = new Set();
 let threadFetchesInFlight = 0;
 let pollIntervalMs = 0;
-// 会話のポーリング間隔: 返信待ち (pending) は5秒、タイムアウト後は
-// 60秒の低頻度。バックエンドはタイムアウト後も24時間は返信を
-// 回収し続けるので、画面を開いている間だけ取り直し、返信が
-// 届いたら (replied) 通常表示へ切り替える。
+// 会話のポーリング間隔: 返信待ち (pending) は5秒、タイムアウト後と
+// 受付返信後 (replied、Slack系のみ) は60秒の低頻度。バックエンドは
+// タイムアウト後も24時間は返信を回収し続けるので、画面を開いている
+// 間だけ取り直し、返信が届いたら (replied) 通常表示へ切り替える。
+// replied は UrlFetch 上限対策で15秒から60秒へ落とした。
 const PENDING_POLL_MS = 5000;
 const TIMEOUT_POLL_MS = 60_000;
+const REPLIED_POLL_MS = 60_000;
 // 一覧の背景更新 (reader と同じ流儀): 一覧を表示している間は
 // 60秒間隔で裏で取り直し、しばらく裏に回って戻ってきたときも
 // (60秒を超えていたら) その場で取り直す。どちらも画面を
@@ -1905,6 +1907,13 @@ function onVisibilityChange() {
     // 未完了の削除キューの再送を再開する。
     void resumeDeletes();
   }
+  // 非表示の間は会話ポーリングも取得しない (pollThread) ので、
+  // 戻ってきたら次回タイマーを待たずその場で取り直す。
+  if (pollTimer) void pollThread();
+  if (translateTimer) {
+    stopTranslatePolling();
+    void (async () => { if (await fetchTranslateOnce()) scheduleTranslatePoll(); })();
+  }
   listHiddenAt = 0;
 }
 
@@ -2289,7 +2298,10 @@ async function refreshThread({ replace = false, fast = false } = {}) {
 }
 
 // ポーリング用。前の取得が終わっていなければ今回は見送る。
+// 非表示タブでは取得しない (裏で UrlFetch を消費しない)。
+// 前面復帰時は onVisibilityChange がその場で取り直す。
 function pollThread() {
+  if (document.visibilityState === 'hidden') return undefined;
   if (threadFetchesInFlight > 0) return undefined;
   return refreshThread();
 }
@@ -2297,13 +2309,13 @@ function pollThread() {
 // 状態に応じてポーリング間隔を切り替える。pending は5秒、
 // timeout は60秒、それ以外 (replied 等) は止める。ただし
 // instinct は受付の短い返信の後に本回答が来るため、replied
-// でも開いている間は15秒間隔で取り直す。同じ間隔で
+// でも開いている間は60秒間隔で取り直す。同じ間隔で
 // 動いていれば張り直さない。画面を離れるときの stopPolling は
 // どちらの間隔のタイマーも止める。
 function syncThreadPolling(status) {
   const ms = status === 'pending' ? PENDING_POLL_MS
     : status === 'timeout' ? TIMEOUT_POLL_MS
-    : status === 'replied' && isSlackEngine(currentEngine.value) ? 15_000
+    : status === 'replied' && isSlackEngine(currentEngine.value) ? REPLIED_POLL_MS
       : 0;
   if (ms === 0) {
     stopPolling({ preserveSendLanding: true });
@@ -2491,7 +2503,7 @@ async function recoverTranslateFromHistory() {
 // 翻訳の裏会話を1回取りに行き、決着していたら訳文を出す。
 // 戻り値は「まだ待つかどうか」。instinct は受付の短い返信の
 // 後に本回答が来るため、replied でも最新の返信を表示しながら
-// 15秒間隔で取り直し続ける (会話画面と同じ扱い)。履歴の
+// 60秒間隔で取り直し続ける (会話画面と同じ扱い)。履歴の
 // 取り直しは訳文が変わったときだけにする。
 async function fetchTranslateOnce() {
   if (!session.value || !translateId) return false;
@@ -2506,7 +2518,7 @@ async function fetchTranslateOnce() {
       translateStatus.value = 'replied';
       if (changed) loadTranslateHistory();
       if (isSlackEngine(translateRunEngine)) {
-        translatePollMs = 15_000;
+        translatePollMs = REPLIED_POLL_MS;
         return true;
       }
       return false;
@@ -2529,7 +2541,7 @@ async function fetchTranslateOnce() {
     }
     if (await recoverTranslateFromHistory()) {
       if (isSlackEngine(translateRunEngine)) {
-        translatePollMs = 15_000;
+        translatePollMs = REPLIED_POLL_MS;
         return true;
       }
       return false;
@@ -2543,6 +2555,14 @@ async function fetchTranslateOnce() {
 // 状態に応じて translatePollMs に入れる。
 function scheduleTranslatePoll() {
   translateTimer = setTimeout(async () => {
+    translateTimer = null;
+    // 非表示の間は取得せず、同じ間隔で先送りする (裏で UrlFetch を
+    // 消費しない)。前面復帰時は onVisibilityChange がタイマーを
+    // 捨ててその場で取り直す。
+    if (document.visibilityState === 'hidden') {
+      scheduleTranslatePoll();
+      return;
+    }
     if (await fetchTranslateOnce()) scheduleTranslatePoll();
   }, translatePollMs);
 }
@@ -2613,7 +2633,7 @@ async function runTranslate() {
     // ask の応答を受け取れなくても、裏側で受け付けられて翻訳が
     // 完了していることがある。再送信せず履歴から拾う。
     if (await recoverTranslateFromHistory()) {
-      if (isSlackEngine(translateRunEngine)) { translatePollMs = 15_000; scheduleTranslatePoll(); }
+      if (isSlackEngine(translateRunEngine)) { translatePollMs = REPLIED_POLL_MS; scheduleTranslatePoll(); }
       return;
     }
     translateStatus.value = 'error';
