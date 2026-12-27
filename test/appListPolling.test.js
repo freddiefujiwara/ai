@@ -179,7 +179,7 @@ describe('list background polling and unread flags', () => {
     expect(el.querySelector('.unread-dot')).not.toBeNull();
   });
 
-  it.skip('does not poll an open pending thread while hidden and polls on return', async () => {
+  it('does not poll an open pending thread while hidden and polls on return', async () => {
     let calls = 0;
     let ready = false;
     listRequests.mockImplementation(async () => ({ ok: true, requests: [{ ...THREAD }] }));

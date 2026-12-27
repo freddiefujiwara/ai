@@ -2253,7 +2253,6 @@ for (const [label, engine] of [["Muse", "muse-slack"], ["Duet", "duet"]]) {
 
 for (const width of [390, 1280]) {
   test(`ai group chat lands and follows new replies without interrupting history at ${width}px`, async ({ page, baseURL }) => {
-    test.skip(true, "diagnostic skip");
     test.skip(!baseURL?.startsWith("http://127.0.0.1:"), "synthetic local preview only");
     await page.setViewportSize({ width, height: 844 });
     const at = '2026-12-19T08:00:00.000Z';
@@ -2296,16 +2295,26 @@ for (const width of [390, 1280]) {
       await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(2);
       await expect(latest).toHaveCount(0);
     };
+    // Advance in 20s steps with real waits between, so the list
+    // polling (20s) can complete and re-confirm the session; a single
+    // 60s jump would let the 60s session-confirmation window lapse
+    // before its async refresh lands, disabling the composer.
+    const advanceGroupPolling = async () => {
+      for (let i = 0; i < 3; i++) {
+        await page.clock.runFor(20_000);
+        await page.waitForTimeout(50);
+      }
+    };
     await page.goto(`/ai/staging/${group.id}/group`);
     await expectAtBottom('グループの発言 29');
     reply('その1');
-    await page.clock.runFor(60_000); // group polling interval
+    await advanceGroupPolling();
     await expectAtBottom('新着の返信 その1');
 
     await scroller.evaluate((el) => { el.scrollTop = 0; });
     await expect(latest).toBeVisible();
     reply('その2');
-    await page.clock.runFor(60_000); // group polling interval
+    await advanceGroupPolling();
     await expect(scroller.locator('.bubble').last()).toContainText('新着の返信 その2');
     expect(await scroller.evaluate((el) => el.scrollTop)).toBe(0);
     await expect(latest).toBeVisible();
