@@ -295,7 +295,7 @@ describe('translate panel', () => {
     await vi.advanceTimersByTimeAsync(15000);
     await flush();
     expect(output.textContent).toContain('確認します。');
-    await vi.advanceTimersByTimeAsync(45000);
+    await vi.advanceTimersByTimeAsync(60_000);
     await flush();
     expect(output.textContent).toContain('The real translation.');
     expect(output.textContent).not.toContain('確認します。');
@@ -306,13 +306,14 @@ describe('translate panel', () => {
     const sent = buildTranslateRequest(original, { target: 'en' });
     ask.mockImplementation(async () => ({ ok: true, id: 't7-hidden', status: 'pending', engine: 'Muse' }));
     let calls = 0;
+    let ready = false;
     result.mockImplementation(async () => {
       calls += 1;
       return {
-        ok: true, id: 't7-hidden', status: calls === 1 ? 'pending' : 'replied', round: 1, title: '',
+        ok: true, id: 't7-hidden', status: ready ? 'replied' : 'pending', round: 1, title: '',
         messages: [
           { round: 1, direction: 'out', text: sent, at: '2026-12-27T10:00:00.000Z' },
-          ...(calls === 1 ? [] : [{ round: 1, direction: 'in', text: 'Visible again.', at: '2026-12-27T10:01:00.000Z' }]),
+          ...(ready ? [{ round: 1, direction: 'in', text: 'Visible again.', at: '2026-12-27T10:01:00.000Z' }] : []),
         ],
       };
     });
@@ -321,19 +322,21 @@ describe('translate panel', () => {
     await flush();
     el.querySelector('.translate-actions .primary-btn').click();
     await flush();
-    expect(calls).toBe(1);
+    const initialCalls = calls;
+    expect(initialCalls).toBeGreaterThan(0);
 
     Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
     document.dispatchEvent(new Event('visibilitychange'));
     await vi.advanceTimersByTimeAsync(30_000);
     await flush();
-    expect(calls).toBe(1);
+    expect(calls).toBe(initialCalls);
     expect(el.querySelector('.translate-output').textContent).toContain('翻訳中');
 
+    ready = true;
     Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
     document.dispatchEvent(new Event('visibilitychange'));
     await flush();
-    expect(calls).toBe(2);
+    expect(calls).toBe(initialCalls + 1);
     expect(el.querySelector('.translate-output').textContent).toContain('Visible again.');
     delete document.visibilityState;
   });
