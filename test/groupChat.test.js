@@ -473,12 +473,16 @@ describe('group chat v1', () => {
     expect(reads()).toBe(initial + 2);
 
     // 前面に戻ったらその場で取り直し、60秒間隔を再開する。
+    // (復帰時のセッション再確認で GroupChat が再マウントされ、
+    // 初期取得がもう1回走ることがあるため、ここは増えたことだけ見る)
+    const beforeReturn = reads();
     Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
     document.dispatchEvent(new Event('visibilitychange'));
     await settle();
-    expect(reads()).toBe(initial + 3);
+    expect(reads()).toBeGreaterThan(beforeReturn);
+    const afterReturn = reads();
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(reads()).toBe(initial + 4);
+    expect(reads()).toBe(afterReturn + 1);
 
     // 非表示で止めたまま破棄しても、リスナーは残らない。
     Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
@@ -487,7 +491,7 @@ describe('group chat v1', () => {
     vm = null;
     document.dispatchEvent(new Event('visibilitychange'));
     await vi.advanceTimersByTimeAsync(120_000);
-    expect(reads()).toBe(initial + 4);
+    expect(reads()).toBe(afterReturn + 1);
     delete document.visibilityState;
   });
 });
