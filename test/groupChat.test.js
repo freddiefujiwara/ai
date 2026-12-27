@@ -460,19 +460,25 @@ describe('group chat v1', () => {
     await vi.advanceTimersByTimeAsync(45_000);
     expect(reads()).toBe(initial + 1);
 
+    // 表示中の visibilitychange でもタイマーは二重にならない
+    // (その場の取り直し1回だけ)。
+    document.dispatchEvent(new Event('visibilitychange'));
+    await settle();
+    expect(reads()).toBe(initial + 2);
+
     // 非表示の間はタイマーを止め、取得しない。
     Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
     document.dispatchEvent(new Event('visibilitychange'));
     await vi.advanceTimersByTimeAsync(180_000);
-    expect(reads()).toBe(initial + 1);
+    expect(reads()).toBe(initial + 2);
 
     // 前面に戻ったらその場で取り直し、60秒間隔を再開する。
     Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
     document.dispatchEvent(new Event('visibilitychange'));
     await settle();
-    expect(reads()).toBe(initial + 2);
-    await vi.advanceTimersByTimeAsync(60_000);
     expect(reads()).toBe(initial + 3);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(reads()).toBe(initial + 4);
 
     // 非表示で止めたまま破棄しても、リスナーは残らない。
     Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
@@ -481,7 +487,7 @@ describe('group chat v1', () => {
     vm = null;
     document.dispatchEvent(new Event('visibilitychange'));
     await vi.advanceTimersByTimeAsync(120_000);
-    expect(reads()).toBe(initial + 3);
+    expect(reads()).toBe(initial + 4);
     delete document.visibilityState;
   });
 });
