@@ -77,10 +77,10 @@ describe('mark_read', () => {
     const later = reply('instinct');
     later.messages.push({ round: 1, direction: 'in', text: '本回答', at: '2026-12-10T00:05:00.000Z' });
     result.mockResolvedValue(later);
-    await vi.advanceTimersByTimeAsync(16000);
+    await vi.advanceTimersByTimeAsync(61_000) // replied polling interval (60s);
     await flush();
     expect(markRead).toHaveBeenCalledTimes(2);
-    await vi.advanceTimersByTimeAsync(16000);
+    await vi.advanceTimersByTimeAsync(61_000) // replied polling interval (60s);
     await flush();
     expect(markRead).toHaveBeenCalledTimes(2);
   });

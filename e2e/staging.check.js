@@ -2210,11 +2210,11 @@ for (const [label, engine] of [["Muse", "muse-slack"], ["Duet", "duet"]]) {
     // After an acknowledgment marked replied, Slack polling must continue
     // and the same message ID returned again must not render a second bubble.
     const readsBeforeRepeat = reads.length;
-    await page.clock.runFor(16_000);
+    await page.clock.runFor(61_000); // replied polling interval (60s)
     await expect.poll(() => reads.length).toBeGreaterThan(readsBeforeRepeat);
     await expect(received.locator(".md-body")).toHaveText([acknowledgement]);
     messages.push(incoming(final, "final-1", 20));
-    await page.clock.runFor(16_000);
+    await page.clock.runFor(61_000); // replied polling interval (60s)
     await expect(received.locator(".md-body")).toHaveText([acknowledgement, final]);
 
     await draft.fill(followup);
@@ -2295,16 +2295,26 @@ for (const width of [390, 1280]) {
       await expect.poll(() => scroller.evaluate((el) => el.scrollHeight - el.clientHeight - el.scrollTop)).toBeLessThanOrEqual(2);
       await expect(latest).toHaveCount(0);
     };
+    // Advance in 20s steps with real waits between, so the list
+    // polling (20s) can complete and re-confirm the session; a single
+    // 60s jump would let the 60s session-confirmation window lapse
+    // before its async refresh lands, disabling the composer.
+    const advanceGroupPolling = async () => {
+      for (let i = 0; i < 3; i++) {
+        await page.clock.runFor(20_000);
+        await page.waitForTimeout(50);
+      }
+    };
     await page.goto(`/ai/staging/${group.id}/group`);
     await expectAtBottom('グループの発言 29');
     reply('その1');
-    await page.clock.runFor(15000);
+    await advanceGroupPolling();
     await expectAtBottom('新着の返信 その1');
 
     await scroller.evaluate((el) => { el.scrollTop = 0; });
     await expect(latest).toBeVisible();
     reply('その2');
-    await page.clock.runFor(15000);
+    await advanceGroupPolling();
     await expect(scroller.locator('.bubble').last()).toContainText('新着の返信 その2');
     expect(await scroller.evaluate((el) => el.scrollTop)).toBe(0);
     await expect(latest).toBeVisible();

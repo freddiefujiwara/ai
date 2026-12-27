@@ -57,7 +57,10 @@ let epoch = 0;
 let readSeq = 0;
 let fileSeq = 0;
 let pollTimer = null;
-const POLL_MS = 15000;
+// UrlFetch 上限対策: グループ画面の定期取得は15秒から60秒へ落とす。
+// 非表示タブではタイマー自体を止め、戻ってきたらその場で1回
+// 取り直してから再開する (onVisibilityChange)。
+const POLL_MS = 60_000;
 const MAX_PAGES_PER_REFRESH = 4;
 const MAX_TEXT = 18000; // 通常会話のグループ上限 (App の PROMPT_LIMITS) と同じ
 const UNKNOWN_KEY = 'ai:group-send-check:v1';
@@ -481,19 +484,46 @@ function removeFile(item) {
   if (idx >= 0) files.value.splice(idx, 1);
 }
 
+function pollRoomInBackground() {
+  // Long conversations are paged on demand. Never discard pages the user
+  // explicitly opened simply because a background refresh reached its cap.
+  if (!hydrating.value && document.visibilityState !== 'hidden' && !sending.value && !cursor.value && !expandedHistory) {
+    void refreshRoom({ background: true });
+  }
+}
+
+function startPolling() {
+  if (pollTimer) return;
+  pollTimer = setInterval(pollRoomInBackground, POLL_MS);
+}
+
+function stopPolling() {
+  if (pollTimer) {
+    clearInterval(pollTimer);
+    pollTimer = null;
+  }
+}
+
+// 非表示の間は定期取得を止める (裏で UrlFetch を消費しない)。
+// 前面に戻ったら、次回タイマーを待たずその場で取り直す。
+function onVisibilityChange() {
+  if (document.visibilityState === 'hidden') {
+    stopPolling();
+    return;
+  }
+  pollRoomInBackground();
+  startPolling();
+}
+
 onMounted(() => {
-  pollTimer = setInterval(() => {
-    // Long conversations are paged on demand. Never discard pages the user
-    // explicitly opened simply because a background refresh reached its cap.
-    if (!hydrating.value && document.visibilityState !== 'hidden' && !sending.value && !cursor.value && !expandedHistory) {
-      void refreshRoom({ background: true });
-    }
-  }, POLL_MS);
+  document.addEventListener('visibilitychange', onVisibilityChange);
+  startPolling();
 });
 
 onBeforeUnmount(() => {
   alive = false;
-  clearInterval(pollTimer);
+  document.removeEventListener('visibilitychange', onVisibilityChange);
+  stopPolling();
 });
 </script>
 

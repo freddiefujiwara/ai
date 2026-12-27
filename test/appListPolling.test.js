@@ -179,6 +179,43 @@ describe('list background polling and unread flags', () => {
     expect(el.querySelector('.unread-dot')).not.toBeNull();
   });
 
+  it('does not poll an open pending thread while hidden and polls on return', async () => {
+    let calls = 0;
+    let ready = false;
+    listRequests.mockImplementation(async () => ({ ok: true, requests: [{ ...THREAD }] }));
+    result.mockImplementation(async () => {
+      calls += 1;
+      return {
+        ok: true, id: 'c1', status: ready ? 'replied' : 'pending', round: 1, title: '',
+        messages: [
+          { round: 1, direction: 'out', text: '依頼です', at: '2026-11-25T01:00:00.000Z' },
+          ...(ready ? [{ round: 1, direction: 'in', text: '戻ってきた返信です', at: '2026-11-25T01:05:00.000Z' }] : []),
+        ],
+      };
+    });
+    window.history.pushState(null, '', '/ai/c1');
+    app = createApp(App);
+    app.mount(el);
+    await flush();
+    const initialCalls = calls;
+    expect(initialCalls).toBeGreaterThan(0);
+
+    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(30_000);
+    await flush();
+    expect(calls).toBe(initialCalls);
+
+    ready = true;
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await flush();
+    expect(calls).toBe(initialCalls + 1);
+    expect(el.textContent).toContain('戻ってきた返信です');
+    delete document.visibilityState;
+    window.history.pushState(null, '', '/');
+  });
+
   it('refreshes immediately when returning to the foreground after more than 60s away', async () => {
     listRequests.mockImplementation(async () => ({ ok: true, requests: [{ ...THREAD }] }));
     result.mockImplementation(async () => ({ ok: true, id: 'c1', status: 'pending', round: 1, title: '', messages: [] }));
