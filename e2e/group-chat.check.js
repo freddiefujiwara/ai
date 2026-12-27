@@ -84,7 +84,7 @@ test("group chat: Drive attachment, mention routing, and confirmed replies survi
   await submit.click();
   await expect(page.getByText("Muse：返信待ち")).toBeVisible();
   finalReady = true;
-  await page.clock.runFor(75_000); // group polling interval (60s)
+  await page.clock.runFor(61_000); // group polling interval (60s)
   await expect(page.getByText("Muse：回答済み")).toBeVisible();
   await expect(page.getByText("写真を確認したテスト返信")).toBeVisible();
   await page.reload();
