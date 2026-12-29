@@ -5,6 +5,13 @@ import { postJson } from './api.js';
 export const readGroup = (sessionToken, groupId, cursor, opts) =>
   postJson({ action: 'group_read', sessionToken, groupId, ...(cursor ? { cursor } : {}) }, opts);
 
+// ze group store entry (task 05): asks GAS whether this room reads
+// from ze and, when it does, for a short-lived viewer token. No
+// Slack call on the GAS side; failure or enabled:false means the
+// caller stays on group_read.
+export const readGroupZeConfig = (sessionToken, groupId, opts) =>
+  postJson({ action: 'group_ze_config', sessionToken, groupId }, opts);
+
 export const readGroupSnapshot = (sessionToken, groupId, cursor, opts) =>
   postJson({ action: 'group_snapshot', sessionToken, groupId, ...(cursor ? { cursor } : {}) }, opts);
 

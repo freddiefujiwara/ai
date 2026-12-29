@@ -6,8 +6,9 @@ import { isAttachableVideo, VIDEO_MAX_BYTES, VIDEO_MAX_COUNT } from '../lib/atta
 import { compressVideo } from '../lib/compressVideo.js';
 import {
   definitelyNotWritten, driveAttachmentHref, participantName,
-  readGroup, sendGroup,
+  readGroup, readGroupZeConfig, sendGroup,
 } from '../lib/groupChat.js';
+import { createZeReader, createZeSubscription } from '../lib/zeGroup.js';
 import { MENTION_OPTIONS, mentionQuery, mentionCandidates, applyMention } from '../lib/mention.js';
 import { renderMarkdown } from '../lib/markdown.js';
 import { withDateSeparators } from '../lib/dateSep.js';
@@ -57,6 +58,13 @@ let epoch = 0;
 let readSeq = 0;
 let fileSeq = 0;
 let pollTimer = null;
+// ze group store (task 05): config/token live in memory only. Null
+// config, an expired token that cannot refresh, or any ze failure
+// falls back to the GAS group_read path below.
+let zeConfig = null;
+let zeRoomId = null;
+let zeHeadSeq = 0;
+let zeSubscription = null;
 // UrlFetch 上限対策: グループ画面の定期取得は15秒から60秒へ落とす。
 // 非表示タブではタイマー自体を止め、戻ってきたらその場で1回
 // 取り直してから再開する (onVisibilityChange)。
@@ -178,6 +186,87 @@ function ensurePage(groupId, data) {
   if (data.group?.id !== groupId || !Array.isArray(data.messages)) throw new Error('invalid_group_read');
 }
 
+function stopZe() {
+  zeSubscription?.stop();
+  zeSubscription = null;
+  zeConfig = null;
+  zeRoomId = null;
+  zeHeadSeq = 0;
+}
+
+async function zeConfigFor(groupId) {
+  if (zeConfig && zeRoomId === groupId && Date.now() < zeConfig.expiresAtMs - 60_000) {
+    return zeConfig.enabled ? zeConfig : null;
+  }
+  try {
+    const res = await readGroupZeConfig(props.sessionToken, groupId, { retries: 0 });
+    if (res.ze?.enabled && res.ze.baseUrl && res.ze.token) {
+      zeConfig = {
+        ...res.ze, group: res.group || null,
+        expiresAtMs: Date.parse(res.ze.expiresAt) || Date.now() + 600_000,
+      };
+    } else {
+      // Flag off for this room: do not ask GAS again for 5 minutes.
+      zeConfig = { enabled: false, expiresAtMs: Date.now() + 300_000 };
+    }
+  } catch {
+    // Old GAS without the action, or a transient failure: stay on
+    // group_read and retry the config in 5 minutes.
+    zeConfig = { enabled: false, expiresAtMs: Date.now() + 300_000 };
+  }
+  zeRoomId = groupId;
+  return zeConfig.enabled ? zeConfig : null;
+}
+
+// Returns true when ze served the room. Throws/false means the
+// caller falls back to GAS group_read.
+async function refreshZeRoom(groupId, opening, stale) {
+  const config = await zeConfigFor(groupId);
+  if (!config || stale()) return false;
+  const reader = createZeReader({
+    baseUrl: config.baseUrl, token: config.token, roomId: groupId,
+  });
+  const data = await reader.readAll();
+  if (stale()) return true;
+  // An empty ledger means backfill has not run for this room yet;
+  // the GAS path still has the history, so stay on it.
+  if (data.headSeq === 0 || data.messages.length === 0) return false;
+  const openingRoom = !room.value;
+  const follow = openingRoom || latestVisible();
+  room.value = config.group || room.value || { id: groupId, title: 'グループ' };
+  const pendingId = currentAttempt.value?.clientMessageId;
+  if (pendingId && data.messages.some((m) => m.clientMessageId === pendingId && m.author === 'user')) {
+    settleAttempt(groupId, pendingId);
+  }
+  messages.value = data.messages;
+  expandedHistory = false;
+  cursor.value = null;
+  zeHeadSeq = data.headSeq;
+  if (cacheScope) void saveLocalGroup(groupId, cacheScope, room.value, messages.value).catch(() => {});
+  if (error.value === 'グループを更新できませんでした。') error.value = '';
+  if (!zeSubscription) {
+    zeSubscription = createZeSubscription({
+      getConfig: async () => {
+        const fresh = await zeConfigFor(groupId);
+        return fresh ? { baseUrl: fresh.baseUrl, token: fresh.token, roomId: groupId } : null;
+      },
+      onHead: (seq) => {
+        if (seq > zeHeadSeq && current(groupId, opening)
+          && document.visibilityState !== 'hidden' && !sending.value) {
+          void refreshRoom({ background: true });
+        }
+      },
+    });
+    zeSubscription.start();
+  }
+  if (follow) await scrollToLatest();
+  else {
+    await nextTick();
+    if (!stale()) updateAtLatest();
+  }
+  return true;
+}
+
 async function refreshRoom({ background = false, more = false } = {}) {
   const groupId = props.groupId;
   if (!groupId || reading.value || readingMore.value || (more && !cursor.value)) return;
@@ -187,6 +276,12 @@ async function refreshRoom({ background = false, more = false } = {}) {
   if (more) readingMore.value = true;
   else reading.value = true;
   try {
+    if (!more) {
+      try {
+        if (await refreshZeRoom(groupId, opening, stale)) return;
+      } catch { /* ze unavailable: fall back to GAS group_read */ }
+      if (stale()) return;
+    }
     let page = await readGroup(props.sessionToken, groupId, more ? cursor.value : null);
     if (stale()) return;
     ensurePage(groupId, page);
@@ -245,6 +340,7 @@ async function refreshRoom({ background = false, more = false } = {}) {
 }
 
 watch(() => props.groupId, async (groupId, previous) => {
+  stopZe();
   if (previous) roomDrafts.set(previous, { draft: draft.value, files: files.value });
   const opening = ++epoch;
   cacheScope = null;
@@ -509,6 +605,8 @@ function stopPolling() {
 function onVisibilityChange() {
   if (document.visibilityState === 'hidden') {
     stopPolling();
+    zeSubscription?.stop();
+    zeSubscription = null;
     return;
   }
   pollRoomInBackground();
@@ -524,6 +622,7 @@ onBeforeUnmount(() => {
   alive = false;
   document.removeEventListener('visibilitychange', onVisibilityChange);
   stopPolling();
+  stopZe();
 });
 </script>
 
